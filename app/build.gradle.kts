@@ -11,8 +11,8 @@ android {
         applicationId = "com.waqas.smartvision"
         minSdk = 24
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.1.3"
+        versionCode = 10
+        versionName = "1.1.4"
     }
     signingConfigs { create("stable") {
         val p = System.getenv("RELEASE_STORE_FILE")
