@@ -1067,6 +1067,12 @@ class MainActivity : AppCompatActivity() {
         return scroll
     }
 
+    private data class FetchOutcome(
+        val items: List<SearchLogic.ResultItem>,
+        val okEngines: Int,
+        val blockedEngines: Int
+    )
+
     private fun startSourceTextSearch() {
         val text = sourceTextInput?.text?.toString()?.trim().orEmpty()
         if (text.length < 8) { toast("أدخل نصًا أطول قليلًا ليكون البحث دقيقًا."); return }
@@ -1075,27 +1081,39 @@ class MainActivity : AppCompatActivity() {
         Thread {
             val queries = SearchLogic.inAppQueries(text)
             val found = mutableListOf<SearchLogic.ResultItem>()
-            var ok = 0
-            for (q in queries) {
-                val items = fetchQuery(q)
-                if (items != null) {
-                    ok++
-                    found += items.filter { SearchLogic.isRelevant(it, text, q) }
-                }
+            var ok = 0; var blocked = 0; var duckBlocked = false
+            queries.forEachIndexed { idx, q ->
+                // DuckDuckGo يحجب الطلبات المتتالية: أول 4 استعلامات فقط وبفاصل
+                val outcome = fetchQuery(q, useDuck = idx < 4 && !duckBlocked)
+                if (outcome.blockedEngines > 0 && idx < 4) duckBlocked = true
+                ok += outcome.okEngines; blocked += outcome.blockedEngines
+                found += outcome.items.filter { SearchLogic.isRelevant(it, text, q) }
+                if (idx < queries.lastIndex) Thread.sleep(350)
             }
             val results = SearchLogic.dedupeResults(found)
                 .sortedWith(compareBy({ it.platform == "موقع ويب" }, { it.platform }))
-            runOnUiThread { showSourceResults(text, results, ok) }
+            runOnUiThread { showSourceResults(text, results, ok, blocked) }
         }.start()
     }
 
-    private fun showSourceResults(text: String, results: List<SearchLogic.ResultItem>, okSources: Int) {
+    private fun showSourceResults(
+        text: String, results: List<SearchLogic.ResultItem>, okSources: Int, blocked: Int
+    ) {
         val box = sourceResultsBox ?: return
         box.removeAllViews()
         sourceStatus?.text = when {
-            okSources == 0 -> "تعذّر الوصول إلى محركات البحث الآن. تحقق من الاتصال وحاول مجددًا."
-            results.isEmpty() -> "لم تظهر نتائج مفهرسة مطابقة علنًا. جرّب جملة أخرى من النص."
-            else -> "اكتمل البحث داخل التطبيق."
+            results.isNotEmpty() ->
+                "اكتمل البحث داخل التطبيق: ${results.size} نتيجة مفهرسة" +
+                    if (blocked > 0) " (بعض المحركات حجبت الطلب، فالعدد حدّ أدنى)." else "."
+            okSources == 0 ->
+                "تعذّر البحث الآن: محركات البحث حجبت الطلب أو تعذّر الوصول إليها. " +
+                    "هذا لا يعني أن النص غير منشور؛ حاول بعد قليل."
+            blocked > 0 ->
+                "تعذّر إكمال البحث الآن: بعض المحركات حجبت الطلب ولم ترجع نتائج مطابقة من الباقي. " +
+                    "هذا لا يعني أن النص غير منشور؛ حاول بعد قليل أو بجملة أخرى منه."
+            else ->
+                "بحثت المحركات ولم تظهر نتائج مفهرسة مطابقة علنًا. " +
+                    "قد يكون النص منشورًا في أماكن غير مفهرسة؛ جرّب جملة أخرى منه."
         }
         if (results.isEmpty()) return
         val summary = StringBuilder()
@@ -1140,19 +1158,20 @@ class MainActivity : AppCompatActivity() {
         addHistory("بحث مصدر نص: ${results.size} نتيجة مفهرسة")
     }
 
-    private fun fetchQuery(query: String): List<SearchLogic.ResultItem>? {
+    private fun fetchQuery(query: String, useDuck: Boolean): FetchOutcome {
         val all = mutableListOf<SearchLogic.ResultItem>()
-        var reachable = false
-        fetchUrl(SearchLogic.duckHtmlUrl(query))?.let {
-            reachable = true; all += SearchLogic.parseDuckResults(it)
+        var ok = 0; var blocked = 0
+        fetchUrl(SearchLogic.bingSearchUrl(query))?.let { html ->
+            if (SearchLogic.isBlockedPage(html)) blocked++
+            else { ok++; all += SearchLogic.parseBingResults(html) }
+        } ?: blocked++
+        if (useDuck) {
+            fetchUrl(SearchLogic.duckHtmlUrl(query))?.let { html ->
+                if (SearchLogic.isBlockedPage(html)) blocked++
+                else { ok++; all += SearchLogic.parseDuckResults(html) }
+            } ?: blocked++
         }
-        fetchUrl(SearchLogic.bingSearchUrl(query))?.let {
-            reachable = true; all += SearchLogic.parseBingResults(it)
-        }
-        if (all.isEmpty()) fetchUrl(SearchLogic.duckLiteUrl(query))?.let {
-            reachable = true; all += SearchLogic.parseDuckResults(it)
-        }
-        return if (!reachable) null else SearchLogic.dedupeResults(all)
+        return FetchOutcome(SearchLogic.dedupeResults(all), ok, blocked)
     }
 
     private fun fetchUrl(url: String): String? {
@@ -1211,7 +1230,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** رفع مباشر برمجي إلى Google Lens من داخل التطبيق؛ يعيد رابط النتائج. */
-    private fun uploadToLens(bytes: ByteArray): String? {
+    /** تجهيز الصورة للبحث العكسي: فك أي صيغة، تصغير، JPEG حقيقي. */
+    private fun prepareJpeg(bytes: ByteArray): ByteArray {
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return bytes
+        val maxSide = 1600
+        val scale = minOf(1f, maxSide.toFloat() / maxOf(bmp.width, bmp.height))
+        val scaled = if (scale < 1f)
+            Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1),
+                (bmp.height * scale).toInt().coerceAtLeast(1), true)
+        else bmp
+        return ByteArrayOutputStream().also {
+            scaled.compress(Bitmap.CompressFormat.JPEG, 88, it)
+        }.toByteArray()
+    }
+
+    private fun uploadToLens(rawBytes: ByteArray): String? {
+        val bytes = prepareJpeg(rawBytes)
         var conn: HttpURLConnection? = null
         return try {
             val boundary = "----WaqasSmartVision" + System.currentTimeMillis()
@@ -1250,6 +1284,11 @@ class MainActivity : AppCompatActivity() {
             val web = WebView(this).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                settings.userAgentString =
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"
+                android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+                android.webkit.CookieManager.getInstance()
+                    .setAcceptThirdPartyCookies(this, true)
                 webViewClient = WebViewClient()
                 loadUrl(url)
             }

@@ -4,6 +4,7 @@ package com.waqas.smartvision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class LogicTest {
@@ -131,5 +132,31 @@ class LogicTest {
         assertEquals("@waqas", item.account)
         assertEquals(1, SearchLogic.accountsOf(listOf(item)).size)
         assertTrue(SearchLogic.exactQuery("جملة مميزة طويلة بما يكفي للبحث").startsWith("\""))
+    }
+
+    @Test fun bingParseNestedLi() {
+        val html = "<li class=\"b_algo\" data-id iid=SERP.1><link rel=\"stylesheet\" href=\"/x.css\"/>" +
+            "<ul><li>داخلي</li></ul><a href=\"https://example.com/post\"><h2>عنوان النتيجة</h2></a>" +
+            "<p>مقتطف العلم في الصغر</p></li>" +
+            "<li class=\"b_algo\"><h2><a href=\"https://example.org/a\">ثانية</a></h2><p>مقتطف</p></li>"
+        val r = SearchLogic.parseBingResults(html)
+        assertEquals(2, r.size)
+        assertEquals("عنوان النتيجة", r[0].title)
+    }
+
+    @Test fun blockedPageDetection() {
+        assertTrue(SearchLogic.isBlockedPage("<html>anomaly-modal captcha</html>"))
+        assertFalse(SearchLogic.isBlockedPage("<html>نتائج بحث عادية</html>"))
+    }
+
+    @Test fun arabicNormalizationAndRelevance() {
+        assertEquals("بسم الله الرحمن الرحيم",
+            SearchLogic.normalizeArabic("بِسْمِ اللهِ الرَّحْمنِ الرَّحِيمِ"))
+        val item = SearchLogic.ResultItem("العلم في الصغر كالنقش على الحجر",
+            "https://example.com/x", "شرح العبارة")
+        assertTrue(SearchLogic.isRelevant(item,
+            "العِلمُ في الصِّغَرِ كالنقشِ على الحَجَرِ", "\"العلم\""))
+        assertTrue(SearchLogic.distinctiveSegments(
+            "جملة أولى مميزة طويلة بما يكفي. جملة ثانية مختلفة تماما عن الأولى").isNotEmpty())
     }
 }

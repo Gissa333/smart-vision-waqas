@@ -48,16 +48,53 @@ object SearchLogic {
         return if (lastSpace > 60) cut.substring(0, lastSpace).trim() else cut.trim()
     }
 
-    fun exactQuery(text: String): String = "\"${distinctivePhrase(text).replace("\"", "")}\""
+    /** تطبيع عربي للمطابقة: حذف التشكيل والتطويل وتوحيد الهمزات والألفات. */
+    fun normalizeArabic(s: String): String = s.lowercase()
+        .replace(Regex("[\u064B-\u0652\u0670\u0640]"), "")
+        .replace('إ', 'ا').replace('أ', 'ا').replace('آ', 'ا')
+        .replace('ى', 'ي').replace('ؤ', 'و').replace('ئ', 'ي')
+        .replace(Regex("\\s+"), " ").trim()
+
+    /** مقاطع مميزة قصيرة من النص: جمل وأجزاء 5-8 كلمات تصلح بحثًا دقيقًا. */
+    fun distinctiveSegments(text: String): List<String> {
+        val clean = text.replace(Regex("\\s+"), " ").trim()
+        val parts = clean.split(Regex("[.。!؟?\\n]")).map { it.trim() }
+            .filter { it.split(" ").size >= 4 }
+        val segs = mutableListOf<String>()
+        for (part in parts.ifEmpty { listOf(clean) }) {
+            val words = part.split(" ").filter { it.isNotBlank() }
+            if (words.size <= 9) segs += part
+            else {
+                segs += words.take(8).joinToString(" ")
+                segs += words.drop(words.size / 2).take(8).joinToString(" ")
+            }
+        }
+        return segs.map { it.replace("\"", "").trim() }.filter { it.length >= 15 }.distinct().take(3)
+    }
+
+    fun exactQuery(text: String): String =
+        "\"${(distinctiveSegments(text).firstOrNull() ?: distinctivePhrase(text)).replace("\"", "")}\""
     fun looseQuery(text: String): String = distinctivePhrase(text)
     fun platformQuery(text: String, platform: Platform): String =
         "site:${platform.domain} ${exactQuery(text)}"
 
     /** استعلامات البحث داخل التطبيق: دقيق، واسع، ومقيّد بكل منصة. */
     fun inAppQueries(text: String): List<String> {
-        val qs = mutableListOf(exactQuery(text), looseQuery(text))
+        val qs = mutableListOf<String>()
+        // مقاطع دقيقة أولًا، ثم واسع، ثم منصات بالمقطع الأقصر
+        for (seg in distinctiveSegments(text)) qs += "\"$seg\""
+        qs += looseQuery(text)
+        qs += normalizeArabic(distinctivePhrase(text))
         for (p in platforms) qs += platformQuery(text, p)
         return qs.distinct()
+    }
+
+    /** هل صفحة المحرك حجب/تحقق لا نتائج؟ */
+    fun isBlockedPage(html: String): Boolean {
+        val h = html.lowercase()
+        return h.contains("anomaly") || h.contains("captcha") ||
+            h.contains("unusual traffic") || h.contains("are you a robot") ||
+            h.contains("verify you are human") || h.contains("too many requests")
     }
 
     fun bingSearchUrl(query: String): String =
@@ -188,11 +225,17 @@ object SearchLogic {
 
     fun parseBingResults(html: String): List<ResultItem> {
         val out = mutableListOf<ResultItem>()
-        val blocks = Regex("(?is)<li class=\"b_algo\".*?</li>").findAll(html)
-        for (b in blocks) {
-            val block = b.value
-            val a = Regex("(?is)<h2[^>]*>\\s*<a[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>")
-                .find(block) ?: continue
+        // كتلة النتيجة تحوي li متداخلة؛ التقطيع عند بداية كل كتلة لا عند أول </li>
+        val starts = Regex("(?is)<li class=\"b_algo\"").findAll(html).map { it.range.first }.toList()
+        val blocks = starts.mapIndexed { i, start ->
+            html.substring(start, starts.getOrNull(i + 1) ?: html.length)
+        }
+        for (block in blocks) {
+            // بنية Bing الحالية: <a href><h2>العنوان</h2></a>، والقديمة عكسها
+            val a = Regex("(?is)<a[^>]*href=\"([^\"]+)\"[^>]*>\\s*<h2[^>]*>(.*?)</h2>")
+                .find(block)
+                ?: Regex("(?is)<h2[^>]*>\\s*<a[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>")
+                    .find(block) ?: continue
             val url = decodeBingUrl(a.groupValues[1])
             if (!url.startsWith("http")) continue
             val title = stripTags(a.groupValues[2])
@@ -252,9 +295,12 @@ object SearchLogic {
 
     /** صلة النتيجة بالنص: تمنع نتائج المحرك الاحتياطية غير ذات الصلة من العدّ. */
     fun isRelevant(item: ResultItem, text: String, query: String): Boolean {
-        val phrase = distinctivePhrase(text).lowercase()
-        val hay = (item.title + " " + item.snippet + " " + item.url).lowercase()
+        val phrase = normalizeArabic(distinctivePhrase(text))
+        val hay = normalizeArabic(item.title + " " + item.snippet + " " + item.url)
         if (phrase.length >= 8 && hay.contains(phrase)) return true
+        if (distinctiveSegments(text).any { seg ->
+                val n = normalizeArabic(seg); n.length >= 12 && hay.contains(n)
+            }) return true
         val siteDomain = Regex("site:([a-z0-9.]+)").find(query)?.groupValues?.get(1)
         if (siteDomain != null && hostOf(item.url).endsWith(siteDomain.removePrefix("www."))) {
             // نتيجة من المنصة المطلوبة: يكفي تطابق كلمتين مميزتين أو كلمة طويلة
@@ -265,11 +311,11 @@ object SearchLogic {
         val words = significantWords(phrase)
         if (words.isEmpty()) return false
         val hits = words.count { hay.contains(it) }
-        return hits >= minOf(3, words.size) && hits * 2 >= words.size
+        return hits >= minOf(2, words.size) && hits * 5 >= words.size * 2
     }
 
     fun significantWords(phrase: String): List<String> =
-        phrase.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
+        normalizeArabic(phrase).split(Regex("[^\\p{L}\\p{N}]+"))
             .filter { it.length >= 3 }
             .distinct()
 
