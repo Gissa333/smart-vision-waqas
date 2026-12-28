@@ -1,0 +1,112 @@
+// © 2026 وقاص عباس جاويش — جميع الحقوق محفوظة.
+package com.waqas.smartvision
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LogicTest {
+
+    @Test fun iouSameBoxIsOne() {
+        val b = BoxF(0.1f, 0.1f, 0.5f, 0.5f)
+        assertEquals(1f, b.iou(b), 0.001f)
+        assertEquals(0f, b.iou(BoxF(0.6f, 0.6f, 0.9f, 0.9f)), 0.001f)
+    }
+
+    @Test fun trackerKeepsIdentityAndCountsMotion() {
+        val tr = Tracker()
+        var tracks = tr.update(listOf(Detection(BoxF(0.1f, 0.4f, 0.3f, 0.6f), "شخص", 0.9f)), 0)
+        assertEquals(1, tracks.size)
+        val id = tracks[0].id
+        // تحرك واضح عبر إطارات متتالية
+        var x = 0.1f
+        for (i in 1..6) {
+            x += 0.05f
+            tracks = tr.update(listOf(Detection(BoxF(x, 0.4f, x + 0.2f, 0.6f), "شخص", 0.9f)), i * 200L)
+        }
+        assertEquals(1, tracks.size)
+        assertEquals(id, tracks[0].id)
+        assertTrue("يجب أن يُعدّ متحركًا", tracks[0].moving)
+        assertTrue("سرعة موجبة", tracks[0].speedPerSec > 0f)
+        assertTrue("حدث حركة واحد على الأقل", tr.motionEvents >= 1)
+        assertTrue("مسار مسجل", tracks[0].trail.size > 3)
+    }
+
+    @Test fun trackerDropsStaleAndSeparatesObjects() {
+        val tr = Tracker()
+        tr.update(listOf(
+            Detection(BoxF(0.05f, 0.1f, 0.2f, 0.3f), "سيارة", 0.8f),
+            Detection(BoxF(0.7f, 0.1f, 0.9f, 0.3f), "شخص", 0.85f),
+        ), 0)
+        assertEquals(2, tr.tracks.size)
+        val after = tr.update(emptyList(), 5000)
+        assertEquals(0, after.size)
+    }
+
+    @Test fun zoneContainsCenter() {
+        val zone = BoxF(0.4f, 0.4f, 0.6f, 0.6f)
+        assertTrue(zone.containsCenterOf(BoxF(0.45f, 0.45f, 0.55f, 0.55f)))
+        assertTrue(!zone.containsCenterOf(BoxF(0.05f, 0.05f, 0.15f, 0.15f)))
+    }
+
+    @Test fun tempClassification() {
+        assertEquals(TempClass.LOW, TempLogic.classify(34.5))
+        assertEquals(TempClass.NORMAL, TempLogic.classify(36.8))
+        assertEquals(TempClass.NORMAL, TempLogic.classify(37.4))
+        assertEquals(TempClass.ELEVATED, TempLogic.classify(37.8))
+        assertEquals(TempClass.FEVER, TempLogic.classify(38.6))
+        assertEquals(TempClass.HIGH_FEVER, TempLogic.classify(39.8))
+        assertEquals(TempClass.INVALID, TempLogic.classify(20.0))
+        assertEquals(TempClass.INVALID, TempLogic.classify(Double.NaN))
+    }
+
+    @Test fun fahrenheitConversion() {
+        assertEquals(98.6, TempLogic.toFahrenheit(37.0), 0.01)
+        assertEquals(37.0, TempLogic.fromFahrenheit(98.6), 0.01)
+    }
+
+    @Test fun parseBleTemperatureCelsius() {
+        // 37.25°م: mantissa=3725 exponent=-2 flags=0
+        val data = byteArrayOf(0x00, 0x8D.toByte(), 0x0E, 0x00, 0xFE.toByte())
+        assertEquals(37.25, TempLogic.parseBleTemperature(data)!!, 0.001)
+    }
+
+    @Test fun parseBleTemperatureFahrenheit() {
+        // 100.4°ف = 38.0°م: mantissa=1004 exponent=-1 flags=1
+        val data = byteArrayOf(0x01, 0xEC.toByte(), 0x03, 0x00, 0xFF.toByte())
+        assertEquals(38.0, TempLogic.parseBleTemperature(data)!!, 0.01)
+    }
+
+    @Test fun parseBleTemperatureInvalid() {
+        assertNull(TempLogic.parseBleTemperature(byteArrayOf(0x00, 0x01)))
+        assertNull(TempLogic.parseBleTemperature(
+            byteArrayOf(0x00, 0xFF.toByte(), 0xFF.toByte(), 0x7F, 0x00)))
+    }
+
+    @Test fun tempRecordRoundTrip() {
+        val r = TempRecord(123456789L, 37.25, "يدوي")
+        val back = TempRecord.parse(r.serialize())!!
+        assertEquals(r.timeMs, back.timeMs)
+        assertEquals(r.celsius, back.celsius, 0.001)
+        assertEquals(r.source, back.source)
+        assertNull(TempRecord.parse("garbage"))
+    }
+
+    @Test fun labelTranslation() {
+        assertEquals("شخص", Labels.ar("Person"))
+        assertEquals("سيارة", Labels.ar("car"))
+        assertEquals("غرض منزلي", Labels.ar("Home good"))
+        assertEquals("UnknownThing", Labels.ar("UnknownThing"))
+    }
+
+    @Test fun safeInitReturnsValueOnSuccess() {
+        assertEquals(42, SafeInit.create { 42 })
+    }
+
+    @Test fun safeInitReturnsNullInsteadOfCrashing() {
+        // محاكاة تعذّر نموذج/مكتبة أصلية عند بدء التشغيل: لا انهيار.
+        assertNull(SafeInit.create<Int> { throw UnsatisfiedLinkError("native") })
+        assertNull(SafeInit.create<Int> { throw IllegalStateException("model") })
+    }
+}
