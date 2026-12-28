@@ -11,8 +11,8 @@ android {
         applicationId = "com.waqas.smartvision"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 4
+        versionName = "1.0.3"
     }
     signingConfigs { create("stable") {
         val p = System.getenv("RELEASE_STORE_FILE")
@@ -28,6 +28,8 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
+    // نماذج ML Kit تُفتح بـ AssetManager.openFd وتشترط عدم ضغطها داخل APK
+    androidResources { noCompress += listOf("tflite", "pb", "binarypb", "data", "bin") }
 }
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")

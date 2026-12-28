@@ -153,9 +153,13 @@ data class TempRecord(val timeMs: Long, val celsius: Double, val source: String)
  * فيفتح التطبيق واجهته ويعرض رسالة واضحة.
  */
 object SafeInit {
+    @Volatile var lastError: String? = null
+        private set
     fun <T> create(factory: () -> T): T? = try {
         factory()
     } catch (e: Throwable) {
+        lastError = "${e.javaClass.simpleName}: ${e.message}"
+        System.err.println("SmartVision SafeInit failed: $lastError")
         null
     }
 }

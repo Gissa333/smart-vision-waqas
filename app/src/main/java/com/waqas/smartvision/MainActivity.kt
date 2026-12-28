@@ -386,8 +386,8 @@ class MainActivity : AppCompatActivity() {
         if (detector == null) {
             analyzing = false; proxy.close()
             runOnUiThread {
-                camInfo.text = "تعذّر تشغيل نموذج كشف الأشياء على هذا الجهاز. " +
-                    "جرّب صورة من المعرض أو قسم الحرارة، أو حدّث التطبيق."
+                camInfo.text = "تعذّر تشغيل نموذج كشف الأشياء: " +
+                    (SafeInit.lastError ?: "سبب غير معروف")
             }
             return
         }
@@ -494,7 +494,7 @@ class MainActivity : AppCompatActivity() {
                         .enableMultipleObjects().enableClassification().build()
                 )
             } ?: run {
-                toast("تعذّر تشغيل نموذج كشف الأشياء على هذا الجهاز.")
+                toast("تعذّر تشغيل نموذج كشف الأشياء: ${SafeInit.lastError ?: "سبب غير معروف"}")
                 return
             }
             singleDetector.process(input).addOnSuccessListener { objects ->
@@ -727,7 +727,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL; setPadding(32, 28, 32, 32)
         }
         page.addView(TextView(this).apply {
-            text = "👁 عين وقاص الذكية\nالإصدار 1.0.1"
+            text = "👁 عين وقاص الذكية\nالإصدار 1.0.2"
             textSize = 24f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         })
