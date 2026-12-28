@@ -92,7 +92,7 @@ class OverlayView(ctx: Context) : View(ctx) {
             }
             val pct = (tr.confidence * 100).toInt()
             val speedTxt = if (tr.moving) " • سرعة ${"%.2f".format(tr.speedPerSec)}" else ""
-            val label = "#${tr.id} ${tr.label} $pct%$speedTxt"
+            val label = "#${tr.id} ${tr.label}${if (tr.approximate) " (تقريبي)" else ""} $pct%$speedTxt"
             textPaint.color = Color.WHITE
             val tw = textPaint.measureText(label)
             val bg = Paint().apply { color = Color.argb(170, 0, 0, 0) }

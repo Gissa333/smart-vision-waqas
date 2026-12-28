@@ -52,12 +52,183 @@ object Labels {
         "musical instrument" to "آلة موسيقية", "sports" to "رياضة",
         "indoor" to "داخلي", "outdoor" to "خارجي", "night" to "ليل",
         "light" to "إضاءة", "fire" to "نار", "smoke" to "دخان",
+        // منزل وأجهزة موسّعة
+        "air conditioner" to "مكيف", "curtain" to "ستارة", "carpet" to "سجادة",
+        "rug" to "سجادة", "pillow" to "وسادة", "blanket" to "بطانية",
+        "wardrobe" to "خزانة ملابس", "cabinet" to "خزانة", "shelf" to "رف",
+        "mirror" to "مرآة", "shower" to "دش", "bathtub" to "حوض استحمام",
+        "washing machine" to "غسالة", "dryer" to "مجفف", "stove" to "موقد",
+        "kettle" to "غلاية", "toaster" to "محمصة", "blender" to "خلاط",
+        "vacuum cleaner" to "مكنسة كهربائية", "iron" to "مكواة",
+        "sewing machine" to "ماكينة خياطة", "heater" to "مدفأة",
+        "water heater" to "سخان ماء", "ceiling fan" to "مروحة سقف",
+        "chandelier" to "ثريا", "candle" to "شمعة", "picture frame" to "إطار صورة",
+        "painting" to "لوحة", "wall" to "جدار", "floor" to "أرضية",
+        "ceiling" to "سقف", "stairs" to "درج", "balcony" to "شرفة",
+        "fence" to "سور", "gate" to "بوابة", "roof" to "سطح",
+        "armchair" to "كرسي بذراعين", "stool" to "مقعد صغير", "bench" to "مقعد",
+        "mattress" to "مرتبة", "towel" to "منشفة", "soap" to "صابون",
+        "toothbrush" to "فرشاة أسنان", "comb" to "مشط", "scissors" to "مقص",
+        "hammer" to "مطرقة", "screwdriver" to "مفك", "drill" to "مثقاب",
+        "ladder" to "سلم", "bucket" to "دلو", "broom" to "مكنسة",
+        "trash can" to "سلة مهملات", "box" to "صندوق", "basket" to "سلة",
+        "jar" to "برطمان", "can" to "علبة", "pot" to "قدر", "pan" to "مقلاة",
+        "teapot" to "إبريق شاي", "mug" to "مج", "glass" to "كأس",
+        "wine glass" to "كأس", "cutlery" to "أدوات مائدة",
+        // إلكترونيات
+        "smartphone" to "هاتف ذكي", "tablet" to "جهاز لوحي",
+        "headphones" to "سماعات", "earphones" to "سماعات أذن",
+        "speaker" to "مكبر صوت", "microphone" to "ميكروفون",
+        "printer" to "طابعة", "monitor" to "شاشة", "screen" to "شاشة",
+        "router" to "راوتر", "charger" to "شاحن", "cable" to "سلك",
+        "battery" to "بطارية", "flashlight" to "كشاف", "radio" to "راديو",
+        "game controller" to "يد تحكم", "console" to "جهاز ألعاب",
+        "drone" to "طائرة مسيّرة", "electric fan" to "مروحة كهربائية",
+        "air conditioning" to "مكيف", "dishwasher" to "غسالة صحون",
+        "coffee maker" to "صانعة قهوة", "hair dryer" to "مجفف شعر",
+        // مركبات موسّعة
+        "pickup truck" to "بيك أب", "suv" to "سيارة دفع رباعي",
+        "van" to "فان", "taxi" to "تاكسي", "train" to "قطار",
+        "tram" to "ترام", "helicopter" to "مروحية", "ship" to "سفينة",
+        "scooter" to "سكوتر", "wheelchair" to "كرسي متحرك",
+        "stroller" to "عربة أطفال", "cart" to "عربة", "trailer" to "مقطورة",
+        "license plate" to "لوحة سيارة", "traffic light" to "إشارة مرور",
+        "gas station" to "محطة وقود", "parking" to "موقف سيارات",
+        // حيوانات موسّعة
+        "camel" to "جمل", "donkey" to "حمار", "rabbit" to "أرنب",
+        "mouse animal" to "فأر", "snake" to "ثعبان", "frog" to "ضفدع",
+        "butterfly" to "فراشة", "bee" to "نحلة", "ant" to "نملة",
+        "spider" to "عنكبوت", "duck" to "بطة", "pigeon" to "حمامة",
+        "owl" to "بومة", "eagle" to "نسر", "lion" to "أسد",
+        "tiger" to "نمر", "elephant" to "فيل", "monkey" to "قرد",
+        "bear" to "دب", "fox" to "ثعلب", "wolf" to "ذئب",
+        "deer" to "غزال", "buffalo" to "جاموس", "crocodile" to "تمساح",
+        "turtle" to "سلحفاة", "shark" to "قرش", "dolphin" to "دولفين",
+        // ملابس
+        "shirt" to "قميص", "t-shirt" to "تيشيرت", "dress" to "فستان",
+        "pants" to "بنطلون", "jeans" to "جينز", "jacket" to "جاكيت",
+        "coat" to "معطف", "suit" to "بدلة", "tie" to "ربطة عنق",
+        "scarf" to "وشاح", "glove" to "قفاز", "sock" to "جورب",
+        "sneakers" to "حذاء رياضي", "boots" to "حذاء طويل",
+        "sandals" to "صندل", "belt" to "حزام", "wallet" to "محفظة",
+        "sunglasses" to "نظارة شمسية", "veil" to "حجاب", "robe" to "عباءة",
+        "uniform" to "زي رسمي", "swimsuit" to "ملابس سباحة",
+        // طعام موسّع
+        "pizza" to "بيتزا", "burger" to "برجر", "sandwich" to "ساندويتش",
+        "salad" to "سلطة", "soup" to "شوربة", "pasta" to "معكرونة",
+        "chicken dish" to "دجاج", "grilled meat" to "لحم مشوي",
+        "fish dish" to "سمك", "shrimp" to "روبيان", "cheese" to "جبن",
+        "butter" to "زبدة", "honey" to "عسل", "sugar" to "سكر",
+        "salt" to "ملح", "chocolate" to "شوكولاتة", "ice cream" to "آيس كريم",
+        "watermelon" to "بطيخ", "grapes" to "عنب", "strawberry" to "فراولة",
+        "pineapple" to "أناناس", "peach" to "خوخ", "pear" to "كمثرى",
+        "fig" to "تين", "pomegranate" to "رمان", "olive" to "زيتون",
+        "tomato" to "طماطم", "potato" to "بطاطس", "onion" to "بصل",
+        "carrot" to "جزر", "cucumber" to "خيار", "pepper" to "فلفل",
+        "corn" to "ذرة", "wheat" to "قمح", "coffee cup" to "فنجان قهوة",
+        // طبيعة وأماكن موسّعة
+        "palm tree" to "نخلة", "pine tree" to "صنوبر", "leaf" to "ورقة شجر",
+        "bush" to "شجيرة", "cactus" to "صبار", "rock" to "صخرة",
+        "sand" to "رمل", "snow" to "ثلج", "rain" to "مطر",
+        "lightning" to "برق", "rainbow" to "قوس قزح", "moon" to "قمر",
+        "star" to "نجمة", "sunset" to "غروب", "sunrise" to "شروق",
+        "lake" to "بحيرة", "pond" to "بركة", "waterfall" to "شلال",
+        "island" to "جزيرة", "cave" to "كهف", "valley" to "وادي",
+        "mosque" to "مسجد", "church" to "كنيسة", "school" to "مدرسة",
+        "hospital" to "مستشفى", "market" to "سوق", "shop" to "محل",
+        "restaurant" to "مطعم", "hotel" to "فندق", "office" to "مكتب",
+        "airport" to "مطار", "station" to "محطة", "park" to "حديقة عامة",
+        "playground" to "ملعب أطفال", "stadium" to "استاد",
+        "skyscraper" to "ناطحة سحاب", "tower" to "برج", "castle" to "قلعة",
+        "tent" to "خيمة", "campfire" to "نار مخيم",
+        // رياضة وموسيقى وأدوات
+        "football" to "كرة قدم", "basketball" to "كرة سلة",
+        "tennis" to "تنس", "guitar" to "قيثارة", "piano" to "بيانو",
+        "violin" to "كمان", "drum" to "طبل", "flute" to "ناي",
+        "bicycle helmet" to "خوذة", "skateboard" to "لوح تزلج",
+        "fishing rod" to "صنارة صيد", "gun" to "بندقية", "sword" to "سيف",
+        "key" to "مفتاح", "lock" to "قفل", "chain" to "سلسلة",
+        "rope" to "حبل", "tape" to "شريط لاصق", "pen" to "قلم",
+        "pencil" to "قلم رصاص", "notebook" to "دفتر", "newspaper" to "جريدة",
+        "magazine" to "مجلة", "envelope" to "ظرف", "stamp" to "طابع",
+        "flag" to "علم", "sign" to "لافتة", "poster" to "ملصق",
+        "map" to "خريطة", "globe" to "كرة أرضية", "toy car" to "سيارة لعبة",
+        "doll" to "دمية", "teddy bear" to "دمية دب", "balloon" to "بالون",
+        "gift" to "هدية", "flower bouquet" to "باقة ورد",
+        "christmas tree" to "شجرة عيد", "fireworks" to "ألعاب نارية",
+        "beard" to "لحية", "hair" to "شعر", "eye" to "عين",
+        "smile" to "ابتسامة", "baby" to "رضيع", "elderly" to "مسن",
+        "crowd" to "حشد", "wedding" to "زفاف", "birthday" to "عيد ميلاد",
+
     )
+    fun known(english: String): Boolean {
+        val key = english.trim().lowercase()
+        return key in map || map.keys.any { key.contains(it) }
+    }
     fun ar(english: String): String {
         val key = english.trim().lowercase()
         map[key]?.let { return it }
         // مطابقة جزئية: أي كلمة معروفة داخل الوسم
         for ((k, v) in map) if (key.contains(k)) return v
         return english
+    }
+}
+
+/**
+ * اختيار اسم محدد للشيء المكتشف من وسوم قصاصة إطاره، بدل فئات
+ * كشف الأشياء الخشنة («غرض منزلي»...) أو «شيء». الوسم المحدد
+ * الواثق يفوز، والعام يُخفَّض وزنه، وإن لم يوجد واثق أُخذ الأقرب
+ * مع علم تقريبي، ولا «شيء» إلا بلا أي وسم.
+ */
+object NameLogic {
+    data class Named(val name: String, val confidence: Float, val approximate: Boolean)
+
+    private val generic = setOf(
+        "home good", "fashion good", "food", "place", "plant", "animal",
+        "indoor", "outdoor", "product", "object", "thing", "material",
+        "electronics", "furniture", "clothing", "vehicle", "sports",
+        "musical instrument", "tool", "machine", "text", "document",
+        "wall", "floor", "ceiling", "room", "sky", "light", "nature",
+        "landscape", "scene", "background", "pattern", "color", "art",
+        "design", "graphic", "illustration", "photograph", "image",
+    )
+
+    fun isGeneric(english: String): Boolean =
+        english.trim().lowercase() in generic
+
+    private fun score(label: Pair<String, Float>): Float {
+        val key = label.first.trim().lowercase()
+        val weight = when {
+            key in generic -> 0.35f
+            Labels.known(key) -> 1.0f
+            else -> 0.85f
+        }
+        return label.second * weight
+    }
+
+    /**
+     * @param cropLabels وسوم قصاصة الإطار (إنجليزي، ثقة)
+     * @param coarse فئة كشف الأشياء الخشنة إن وجدت
+     * @param wholeLabels وسوم الصورة كلها احتياطًا
+     */
+    fun pick(
+        cropLabels: List<Pair<String, Float>>,
+        coarse: Pair<String, Float>? = null,
+        wholeLabels: List<Pair<String, Float>> = emptyList(),
+    ): Named {
+        val crop = cropLabels.filter { it.second > 0f }
+        val bestCrop = crop.maxByOrNull { score(it) }
+        if (bestCrop != null && !isGeneric(bestCrop.first) && bestCrop.second >= 0.5f)
+            return Named(Labels.ar(bestCrop.first), bestCrop.second, false)
+        // فئة خشنة محددة الاسم (شخص/سيارة في بعض النماذج) تسبق وسمًا ضعيفًا
+        if (coarse != null && !isGeneric(coarse.first) && coarse.second >= 0.6f)
+            return Named(Labels.ar(coarse.first), coarse.second, false)
+        val candidates = crop + wholeLabels.filter { it.second > 0f }
+            .map { it.first to it.second * 0.8f } +
+            listOfNotNull(coarse)
+        val best = candidates.maxByOrNull { score(it) }
+            ?: return Named("شيء", 0.5f, true)
+        val approx = isGeneric(best.first) || best.second < 0.5f
+        return Named(Labels.ar(best.first), best.second.coerceIn(0.05f, 0.99f), approx)
     }
 }

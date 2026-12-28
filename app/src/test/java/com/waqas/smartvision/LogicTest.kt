@@ -159,4 +159,32 @@ class LogicTest {
         assertTrue(SearchLogic.distinctiveSegments(
             "جملة أولى مميزة طويلة بما يكفي. جملة ثانية مختلفة تماما عن الأولى").isNotEmpty())
     }
+
+    @Test fun specificNameBeatsCoarseCategory() {
+        // مكيف داخل فئة «غرض منزلي» الخشنة: الاسم المحدد يفوز
+        val n = NameLogic.pick(
+            listOf("Air conditioner" to 0.82f, "Home good" to 0.9f),
+            "Home good" to 0.88f)
+        assertEquals("مكيف", n.name); assertEquals(false, n.approximate)
+        val chair = NameLogic.pick(listOf("Chair" to 0.77f), "Home good" to 0.9f)
+        assertEquals("كرسي", chair.name)
+    }
+
+    @Test fun weakLabelIsApproximateNotThing() {
+        val n = NameLogic.pick(listOf("Window" to 0.38f), "Place" to 0.7f)
+        assertEquals("نافذة", n.name); assertEquals(true, n.approximate)
+        val none = NameLogic.pick(emptyList(), null)
+        assertEquals("شيء", none.name); assertEquals(true, none.approximate)
+    }
+
+    @Test fun expandedDictionary() {
+        assertEquals("مكيف", Labels.ar("Air conditioner"))
+        assertEquals("ستارة", Labels.ar("Curtain"))
+        assertEquals("هاتف ذكي", Labels.ar("Smartphone"))
+        assertEquals("نخلة", Labels.ar("Palm tree"))
+        assertEquals("حمامة", Labels.ar("Pigeon"))
+        assertEquals(true, Labels.known("washing machine"))
+        assertEquals(true, NameLogic.isGeneric("Home good"))
+        assertEquals(false, NameLogic.isGeneric("Chair"))
+    }
 }

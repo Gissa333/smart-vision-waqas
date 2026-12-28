@@ -23,9 +23,10 @@ data class BoxF(val l: Float, val t: Float, val r: Float, val b: Float) {
     fun containsCenterOf(o: BoxF) = o.cx in l..r && o.cy in t..b
 }
 
-data class Detection(val box: BoxF, val label: String, val confidence: Float)
+data class Detection(val box: BoxF, val label: String, val confidence: Float, val approximate: Boolean = false)
 
 class Track(val id: Int, var box: BoxF, var label: String, var confidence: Float, nowMs: Long) {
+    var approximate: Boolean = false
     val trail = ArrayDeque<Pair<Float, Float>>()
     var lastSeenMs: Long = nowMs
     var speedPerSec: Float = 0f   // نسبة من عرض الصورة في الثانية
@@ -66,7 +67,7 @@ class Tracker(
                 val step = hypot(d.box.cx - tr.box.cx, d.box.cy - tr.box.cy)
                 tr.speedPerSec = tr.speedPerSec * 0.6f + (step / dt) * 0.4f
                 tr.totalPath += step
-                tr.box = d.box; tr.label = d.label; tr.confidence = d.confidence
+                tr.box = d.box; tr.label = d.label; tr.confidence = d.confidence; tr.approximate = d.approximate
                 tr.lastSeenMs = nowMs
                 tr.trail.addLast(d.box.cx to d.box.cy)
                 while (tr.trail.size > 40) tr.trail.removeFirst()
@@ -75,7 +76,7 @@ class Tracker(
                 if (!tr.moving) wasMoving.remove(tr.id)
                 used.add(tr)
             } else {
-                val tr = Track(nextId++, d.box, d.label, d.confidence, nowMs)
+                val tr = Track(nextId++, d.box, d.label, d.confidence, nowMs).also { it.approximate = d.approximate }
                 tracks.add(tr); used.add(tr)
             }
         }

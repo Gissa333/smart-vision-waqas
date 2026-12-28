@@ -13,6 +13,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.ToneGenerator
@@ -119,6 +120,7 @@ class MainActivity : AppCompatActivity() {
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var analyzing = false
     private var lastLabelMs = 0L
+    @Volatile private var lastWholeLabels: List<Pair<String, Float>> = emptyList()
     private var lastZoneAlertMs = 0L
 
     // تهيئة آمنة: إن تعذّر نموذج ML Kit على الجهاز يفتح التطبيق واجهته
@@ -136,6 +138,14 @@ class MainActivity : AppCompatActivity() {
         SafeInit.create {
             ImageLabeling.getClient(
                 ImageLabelerOptions.Builder().setConfidenceThreshold(0.55f).build()
+            )
+        }
+    }
+    // مصنّف قصاصات الإطارات بعتبة أخفض: منه تأتي أسماء الأشياء المحددة
+    private val cropLabeler by lazy {
+        SafeInit.create {
+            ImageLabeling.getClient(
+                ImageLabelerOptions.Builder().setConfidenceThreshold(0.30f).build()
             )
         }
     }
@@ -629,6 +639,7 @@ class MainActivity : AppCompatActivity() {
             lastLabelMs = now; pending++
             labeler.process(input)
                 .addOnSuccessListener { labels ->
+                    lastWholeLabels = labels.map { it.text to it.confidence }
                     val txt = labels.take(6).joinToString("  •  ") {
                         "${Labels.ar(it.text)} ${(it.confidence * 100).toInt()}%"
                     }
@@ -650,18 +661,25 @@ class MainActivity : AppCompatActivity() {
         }
         detector.process(input)
             .addOnSuccessListener { objects ->
-                val dets = objects.map { o ->
-                    val b = o.boundingBox
-                    val label = o.labels.maxByOrNull { it.confidence }
-                    Detection(
-                        BoxF(b.left.toFloat() / imgW, b.top.toFloat() / imgH,
-                            b.right.toFloat() / imgW, b.bottom.toFloat() / imgH),
-                        label?.let { Labels.ar(it.text) } ?: "شيء",
-                        label?.confidence ?: 0.5f
-                    )
+                pending++
+                labelCrops(lastFrame, objects.map { it.boundingBox }, imgW, imgH,
+                    frontCamera) { cropLabels ->
+                    val dets = objects.mapIndexed { i, o ->
+                        val b = o.boundingBox
+                        val coarse = o.labels.maxByOrNull { it.confidence }
+                            ?.let { it.text to it.confidence }
+                        val named = NameLogic.pick(cropLabels.getOrElse(i) { emptyList() },
+                            coarse, lastWholeLabels)
+                        Detection(
+                            BoxF(b.left.toFloat() / imgW, b.top.toFloat() / imgH,
+                                b.right.toFloat() / imgW, b.bottom.toFloat() / imgH),
+                            named.name, named.confidence, named.approximate
+                        )
+                    }
+                    val tracks = tracker.update(dets, now)
+                    runOnUiThread { onTracks(tracks, imgW, imgH, now) }
+                    done()
                 }
-                val tracks = tracker.update(dets, now)
-                runOnUiThread { onTracks(tracks, imgW, imgH, now) }
             }
             .addOnCompleteListener { done() }
       } catch (e: Throwable) {
@@ -673,6 +691,49 @@ class MainActivity : AppCompatActivity() {
                 "يمكنك استعمال صور المعرض وقسم الحرارة."
         }
       }
+    }
+
+
+    /**
+     * تصنيف قصاصة كل إطار مكتشف على حدة، حتى يأخذ الشيء اسمه
+     * المحدد (مكيف، كرسي...) لا فئة الكشف الخشنة أو «شيء».
+     */
+    private fun labelCrops(
+        bmp: Bitmap?, boxes: List<Rect>, imgW: Int, imgH: Int, flipX: Boolean,
+        cb: (List<List<Pair<String, Float>>>) -> Unit,
+    ) {
+        val labeler = cropLabeler
+        if (bmp == null || labeler == null || boxes.isEmpty()) {
+            cb(boxes.map { emptyList() }); return
+        }
+        val results = MutableList<List<Pair<String, Float>>>(boxes.size) { emptyList() }
+        fun step(i: Int) {
+            if (i >= boxes.size) { cb(results); return }
+            try {
+                val b = boxes[i]
+                val padX = (b.width() * 0.12f).toInt(); val padY = (b.height() * 0.12f).toInt()
+                var l = ((b.left - padX).toFloat() / imgW * bmp.width).toInt()
+                var r = ((b.right + padX).toFloat() / imgW * bmp.width).toInt()
+                if (flipX) { val nl = bmp.width - r; r = bmp.width - l; l = nl }
+                val t = ((b.top - padY).toFloat() / imgH * bmp.height).toInt()
+                val bot = ((b.bottom + padY).toFloat() / imgH * bmp.height).toInt()
+                l = l.coerceIn(0, bmp.width - 1); r = r.coerceIn(l + 1, bmp.width)
+                val tt = t.coerceIn(0, bmp.height - 1); val bb = bot.coerceIn(tt + 1, bmp.height)
+                var crop = Bitmap.createBitmap(bmp, l, tt, r - l, bb - tt)
+                if (crop.width < 224 || crop.height < 224) {
+                    val scale = maxOf(224f / crop.width, 224f / crop.height)
+                    crop = Bitmap.createScaledBitmap(crop,
+                        (crop.width * scale).toInt().coerceAtLeast(1),
+                        (crop.height * scale).toInt().coerceAtLeast(1), true)
+                }
+                labeler.process(InputImage.fromBitmap(crop, 0))
+                    .addOnSuccessListener { labels ->
+                        results[i] = labels.map { it.text to it.confidence }
+                    }
+                    .addOnCompleteListener { step(i + 1) }
+            } catch (e: Throwable) { step(i + 1) }
+        }
+        step(0)
     }
 
     private fun onTracks(tracks: List<Track>, imgW: Int, imgH: Int, now: Long) {
@@ -766,15 +827,19 @@ class MainActivity : AppCompatActivity() {
                     color = Color.WHITE; textSize = maxOf(28f, bmp.width / 28f)
                     isFakeBoldText = true; setShadowLayer(6f, 0f, 0f, Color.BLACK)
                 }
+                labelCrops(bmp, objects.map { it.boundingBox }, bmp.width, bmp.height,
+                    false) { cropLabels ->
                 val names = mutableListOf<String>()
-                for (o in objects) {
+                for ((i, o) in objects.withIndex()) {
                     val b = o.boundingBox
                     canvas.drawRect(RectF(b), paint)
-                    val label = o.labels.maxByOrNull { it.confidence }
-                    val name = label?.let { Labels.ar(it.text) } ?: "شيء"
-                    val pct = ((label?.confidence ?: 0f) * 100).toInt()
-                    names.add("$name $pct%")
-                    canvas.drawText("$name $pct%", b.left + 6f, maxOf(tp.textSize, b.top - 8f), tp)
+                    val coarse = o.labels.maxByOrNull { it.confidence }
+                        ?.let { it.text to it.confidence }
+                    val named = NameLogic.pick(cropLabels.getOrElse(i) { emptyList() }, coarse)
+                    val pct = (named.confidence * 100).toInt()
+                    val shown = named.name + if (named.approximate) " (تقريبي)" else ""
+                    names.add("$shown $pct%")
+                    canvas.drawText("$shown $pct%", b.left + 6f, maxOf(tp.textSize, b.top - 8f), tp)
                 }
                 // قراءة نص وباركود ووجوه ولون من الصورة نفسها
                 Thread {
@@ -802,7 +867,7 @@ class MainActivity : AppCompatActivity() {
                 val labeler = imageLabeler
                 if (labeler == null) {
                     showGalleryResult(drawn, names, "")
-                    return@addOnSuccessListener
+                    return@labelCrops
                 }
                 labeler.process(input).addOnSuccessListener { labels ->
                     val tags = labels.take(8).joinToString("  •  ") {
@@ -811,6 +876,7 @@ class MainActivity : AppCompatActivity() {
                     showGalleryResult(drawn, names, tags)
                     addHistory("صورة معرض: أشياء [${names.joinToString("، ").ifEmpty { "لا شيء" }}] وسوم [$tags]")
                 }.addOnFailureListener { showGalleryResult(drawn, names, "") }
+                }
             }.addOnFailureListener { toast("فشل تحليل الصورة: ${it.message}") }
         } catch (e: Exception) {
             toast("تعذّر تحليل الصورة: ${e.message}")
@@ -964,7 +1030,7 @@ class MainActivity : AppCompatActivity() {
             val r = RectF(tr.box.l * bmp.width, tr.box.t * bmp.height,
                 tr.box.r * bmp.width, tr.box.b * bmp.height)
             canvas.drawRect(r, paint)
-            canvas.drawText("${tr.label} ${(tr.confidence * 100).toInt()}%",
+            canvas.drawText("${tr.label}${if (tr.approximate) " (تقريبي)" else ""} ${(tr.confidence * 100).toInt()}%",
                 r.left + 8f, maxOf(tp.textSize, r.top - 10f), tp)
         }
         paint.color = Color.rgb(244, 114, 182)
