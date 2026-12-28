@@ -23,8 +23,6 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -114,6 +112,9 @@ class MainActivity : AppCompatActivity() {
     private var sourceResultsBox: LinearLayout? = null
     private var sourceStatus: TextView? = null
     private var sourceImageUri: Uri? = null
+    private var aiTextInput: EditText? = null
+    private var aiResultBox: LinearLayout? = null
+    private var aiStatus: TextView? = null
     private var poseEnabled = true
     private var zoneEdit = false
     private val tracker = Tracker()
@@ -204,6 +205,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val aiImageLauncher =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) analyzeAiImage(uri)
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
@@ -235,7 +241,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER; setPadding(16, 28, 16, 8)
         })
         root.addView(TextView(this).apply {
-            text = "كشف وتصنيف وتتبع ونص وباركود ووجوه وألوان ومصدر صورة ونص"
+            text = "كشف وتصنيف وتتبع ونص وباركود ووجوه وألوان ومصدر وكشف توليد"
             textSize = 13f; setTextColor(accent); gravity = Gravity.CENTER
             setPadding(16, 0, 16, 14)
         })
@@ -246,11 +252,12 @@ class MainActivity : AppCompatActivity() {
         pages["temp"] = buildTempPage()
         pages["history"] = buildHistoryPage()
         pages["source"] = buildSourcePage()
+        pages["ai"] = buildAiPage()
         pages["about"] = buildAboutPage()
         pages.values.forEach { content.addView(it) }
 
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("camera" to "📷 الكاميرا", "source" to "🔎 المصدر", "temp" to "🌡 الحرارة",
+        listOf("camera" to "📷 الكاميرا", "source" to "🔎 المصدر", "ai" to "🤖 التوليد", "temp" to "🌡 الحرارة",
             "history" to "🗂 السجل", "about" to "© الحقوق").forEach { (key, title) ->
             val b = Button(this).apply {
                 text = title; textSize = 13f
@@ -1107,17 +1114,13 @@ class MainActivity : AppCompatActivity() {
             val bmp = lastFrame
             if (bmp == null) toast("لا لقطة كاميرا بعد؛ افتح الكاميرا أولًا.")
             else {
-                sourceStatus?.text = "جارٍ البحث العكسي عن لقطة الكاميرا…"
+                sourceStatus?.text = "جارٍ البحث عن الصور المشابهة داخل التطبيق…"
                 Thread {
                     val bytes = ByteArrayOutputStream().also {
                         bmp.compress(Bitmap.CompressFormat.JPEG, 90, it)
                     }.toByteArray()
-                    val url = uploadToLens(bytes)
-                    runOnUiThread {
-                        if (url != null) openInternalViewer(url, "صور مشابهة — Google Lens")
-                        else sourceStatus?.text =
-                            "تعذّر الرفع البرمجي للبحث العكسي الآن؛ لم يحدث بحث عكسي."
-                    }
+                    val outcome = ImageSearchService.searchByImage(prepareJpeg(bytes))
+                    runOnUiThread { showSimilarImages(outcome) }
                 }.start()
             }
         }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1211,7 +1214,7 @@ class MainActivity : AppCompatActivity() {
             cardLayout.addView(TextView(this).apply {
                 this.text = r.url; setTextColor(gold); textSize = 12f
             })
-            cardLayout.setOnClickListener { openInternalViewer(r.url, r.title) }
+            cardLayout.setOnClickListener { openExternal(r.url) }
             box.addView(cardLayout, LinearLayout.LayoutParams(-1, -2).apply {
                 setMargins(0, 0, 0, 14)
             })
@@ -1263,39 +1266,43 @@ class MainActivity : AppCompatActivity() {
     private fun startSourceImageSearch() {
         val url = sourceUrlInput?.text?.toString()?.trim().orEmpty()
         if (url.startsWith("http")) {
-            val box = sourceResultsBox ?: return
-            box.removeAllViews()
-            sourceStatus?.text = "اختر محركًا؛ تفتح نتائجه داخل التطبيق."
-            for (link in SearchLogic.imageUrlSearchLinks(url)) {
-                box.addView(btn("🔎 ${link.label}") { openInternalViewer(link.url, link.label) })
-            }
-            addHistory("بحث عكسي عن صورة برابط")
+            sourceStatus?.text = "جارٍ جلب الصورة والبحث عن مشابهاتها داخل التطبيق…"
+            Thread {
+                val bytes = runCatching {
+                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 20000; readTimeout = 30000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+                    }
+                    if (conn.responseCode in 200..299)
+                        conn.inputStream.use { it.readBytes() } else null
+                }.getOrNull()
+                val outcome = bytes?.let { ImageSearchService.searchByImage(prepareJpeg(it)) }
+                runOnUiThread {
+                    if (outcome != null) showSimilarImages(outcome)
+                    else sourceStatus?.text =
+                        "تعذّر جلب الصورة من الرابط؛ تحقق أنه رابط صورة مباشر."
+                }
+            }.start()
             return
         }
         val uri = sourceImageUri ?: lastGalleryUri
         if (uri == null) {
             toast("اختر صورة من المعرض أو ضع رابط صورة منشورة."); return
         }
-        sourceStatus?.text = "جارٍ رفع الصورة من داخل التطبيق والبحث عنها عكسيًا…"
+        sourceStatus?.text = "جارٍ البحث عن الصور المشابهة داخل التطبيق…"
         Thread {
             val bytes = runCatching {
                 contentResolver.openInputStream(uri)?.readBytes()
             }.getOrNull()
-            val resultUrl = bytes?.let { uploadToLens(it) }
+            val outcome = bytes?.let { ImageSearchService.searchByImage(prepareJpeg(it)) }
             runOnUiThread {
-                if (resultUrl != null) {
-                    sourceStatus?.text = "اكتمل البحث العكسي. النتائج داخل التطبيق."
-                    addHistory("بحث عكسي عن صورة من الجهاز")
-                    openInternalViewer(resultUrl, "صور مشابهة — Google Lens")
-                } else {
-                    sourceStatus?.text =
-                        "تعذّر الرفع البرمجي للبحث العكسي الآن؛ لم يحدث بحث عكسي."
-                }
+                if (outcome != null) showSimilarImages(outcome)
+                else sourceStatus?.text = "تعذّر قراءة الصورة المختارة."
             }
         }.start()
     }
 
-    /** رفع مباشر برمجي إلى Google Lens من داخل التطبيق؛ يعيد رابط النتائج. */
     /** تجهيز الصورة للبحث العكسي: فك أي صيغة، تصغير، JPEG حقيقي. */
     private fun prepareJpeg(bytes: ByteArray): ByteArray {
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return bytes
@@ -1310,62 +1317,278 @@ class MainActivity : AppCompatActivity() {
         }.toByteArray()
     }
 
-    private fun uploadToLens(rawBytes: ByteArray): String? {
-        val bytes = prepareJpeg(rawBytes)
-        var conn: HttpURLConnection? = null
-        return try {
-            val boundary = "----WaqasSmartVision" + System.currentTimeMillis()
-            val endpoint = "https://lens.google.com/v3/upload?stcs=" + System.currentTimeMillis()
-            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 20000; readTimeout = 30000
-                instanceFollowRedirects = false
-                doOutput = true
-                setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
-                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+    /**
+     * عرض الصور المشابهة بواجهة التطبيق الأصلية: شبكة مصغرات بعناوين ومواقع.
+     * لا متصفح ولا WebView؛ النقر على نتيجة يفتح رابطها خارجيًا باختيار المستخدم فقط.
+     */
+    private fun showSimilarImages(outcome: ImageSearchService.Outcome) {
+        val box = sourceResultsBox ?: return
+        box.removeAllViews()
+        val items = outcome.items
+        sourceStatus?.text = when {
+            items.isNotEmpty() -> {
+                val exact = items.count { it.exact }
+                "اكتمل البحث داخل التطبيق: ${items.size} صورة مشابهة" +
+                    if (exact > 0) "، منها $exact في مواقع نشرت الصورة نفسها." else "."
             }
-            conn.outputStream.use { out ->
-                out.write(("--$boundary\r\n").toByteArray())
-                out.write(("Content-Disposition: form-data; name=\"encoded_image\"; " +
-                    "filename=\"image.jpg\"\r\n").toByteArray())
-                out.write("Content-Type: image/jpeg\r\n\r\n".toByteArray())
-                out.write(bytes)
-                out.write(("\r\n--$boundary--\r\n").toByteArray())
+            outcome.blocked -> outcome.error.ifBlank {
+                "حجبت خدمة البحث العكسي الطلب الآن؛ هذا لا يعني أن الصورة غير منشورة. حاول بعد قليل."
             }
-            val code = conn.responseCode
-            val location = conn.getHeaderField("Location")
-            if (code in 300..399 && !location.isNullOrBlank()) {
-                if (location.startsWith("http")) location else "https://lens.google.com$location"
-            } else null
-        } catch (e: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
+            else -> "بحثت الخدمة ولم تظهر صور مشابهة مفهرسة علنًا لهذه الصورة."
+        }
+        if (items.isEmpty()) return
+        addHistory("بحث صور مشابهة داخل التطبيق: ${items.size} نتيجة")
+        val shown = items.take(60)
+        var i = 0
+        while (i < shown.size) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (item in shown.subList(i, minOf(i + 2, shown.size))) {
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setBackgroundColor(card)
+                    setPadding(10, 10, 10, 10)
+                }
+                val img = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(Color.rgb(30, 41, 59))
+                }
+                cell.addView(img, LinearLayout.LayoutParams(-1, 340))
+                loadThumb(item.thumbUrl, img)
+                cell.addView(TextView(this).apply {
+                    text = (if (item.exact) "📍 " else "") +
+                        item.title.ifBlank { item.domain }
+                    setTextColor(Color.WHITE); textSize = 13f; maxLines = 2
+                    setPadding(0, 8, 0, 2)
+                })
+                cell.addView(TextView(this).apply {
+                    text = item.domain; setTextColor(gold); textSize = 12f
+                })
+                cell.setOnClickListener { openExternal(item.pageUrl) }
+                row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    setMargins(6, 6, 6, 6)
+                })
+            }
+            if (shown.size - i == 1) {
+                row.addView(View(this), LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            box.addView(row)
+            i += 2
         }
     }
 
-    private fun openInternalViewer(url: String, title: String) {
+    /** تحميل مصغرة نتيجة في خيط خلفي وعرضها في خلية الشبكة. */
+    private fun loadThumb(url: String, target: ImageView) {
+        if (url.isBlank()) return
+        Thread {
+            val bmp = runCatching {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000; readTimeout = 20000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+                }
+                if (conn.responseCode in 200..299)
+                    conn.inputStream.use { BitmapFactory.decodeStream(it) } else null
+            }.getOrNull()
+            if (bmp != null) runOnUiThread { target.setImageBitmap(bmp) }
+        }.start()
+    }
+
+    /** فتح رابط نتيجة خارجيًا باختيار المستخدم فقط؛ النتائج نفسها داخل التطبيق. */
+    private fun openExternal(url: String) {
         try {
-            val web = WebView(this).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.userAgentString =
-                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"
-                android.webkit.CookieManager.getInstance().setAcceptCookie(true)
-                android.webkit.CookieManager.getInstance()
-                    .setAcceptThirdPartyCookies(this, true)
-                webViewClient = WebViewClient()
-                loadUrl(url)
-            }
-            android.app.AlertDialog.Builder(this)
-                .setTitle(title.take(60))
-                .setView(web)
-                .setPositiveButton("إغلاق", null)
-                .show()
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (e: Throwable) {
-            toast("تعذّر فتح العارض الداخلي.")
+            toast("تعذّر فتح الرابط.")
         }
+    }
+
+
+    // ---------- كشف التوليد بالذكاء الاصطناعي ----------
+    private fun buildAiPage(): View {
+        val scroll = ScrollView(this)
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(28, 20, 28, 28)
+        }
+        page.addView(TextView(this).apply {
+            text = "🤖 كشف التوليد بالذكاء الاصطناعي"; textSize = 22f
+            setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
+        })
+        page.addView(TextView(this).apply {
+            text = "يفحص الصورة ببياناتها الوصفية وخصائصها البصرية المقاسة على الجهاز، " +
+                "والنص بمؤشراته الأسلوبية، ويعرض الحكم مع الدليل لكل عامل.\n" +
+                "حدّ صدق: هذا تقدير احتمالي بأدلة، لا إثبات قاطع؛ " +
+                "صورة طبيعية محررة أو نص بشري رسمي قد يرجّحان خطأً."
+            setTextColor(gold); textSize = 14f; setPadding(0, 12, 0, 16)
+        })
+        page.addView(btn("🖼 افحص صورة من المعرض") { aiImageLauncher.launch("image/*") })
+        page.addView(btn("📸 افحص آخر لقطة كاميرا") {
+            val bmp = lastFrame
+            if (bmp == null) toast("لا لقطة كاميرا بعد؛ افتح الكاميرا أولًا.")
+            else {
+                aiStatus?.text = "جارٍ فحص لقطة الكاميرا…"
+                Thread {
+                    val bytes = ByteArrayOutputStream().also {
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 95, it)
+                    }.toByteArray()
+                    val verdict = judgeImageBytes(bytes, bmp)
+                    runOnUiThread { showAiVerdict("لقطة الكاميرا", verdict) }
+                }.start()
+            }
+        })
+        aiTextInput = EditText(this).apply {
+            hint = "أو الصق نصًا لفحصه…"; minLines = 4
+            gravity = Gravity.TOP or Gravity.START
+            setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); textSize = 16f
+        }
+        page.addView(aiTextInput)
+        page.addView(btn("🔤 افحص النص") {
+            val text = aiTextInput?.text?.toString()?.trim().orEmpty()
+            if (text.length < 30) toast("الصق نصًا أطول ليكون الفحص ذا معنى.")
+            else showAiVerdict("النص", AiDetectLogic.judgeText(text))
+        })
+        aiStatus = TextView(this).apply {
+            text = ""; setTextColor(accent); textSize = 14f; setPadding(0, 14, 0, 8)
+        }
+        page.addView(aiStatus)
+        aiResultBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(aiResultBox)
+        scroll.addView(page)
+        return scroll
+    }
+
+    private fun analyzeAiImage(uri: Uri) {
+        aiStatus?.text = "جارٍ فحص الصورة: بيانات وصفية وخصائص بصرية…"
+        Thread {
+            val bytes = runCatching {
+                contentResolver.openInputStream(uri)?.readBytes()
+            }.getOrNull()
+            val bmp = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            runOnUiThread {
+                if (bytes == null || bmp == null) aiStatus?.text = "تعذّر قراءة الصورة المختارة."
+                else showAiVerdict("الصورة", judgeImageBytes(bytes, bmp))
+            }
+        }.start()
+    }
+
+    /** جمع إشارات الصورة: EXIF وC2PA وعلامات توليد وقياسات بصرية على الجهاز. */
+    private fun judgeImageBytes(bytes: ByteArray, bmp: Bitmap): AiDetectLogic.Verdict {
+        var make = ""; var model = ""; var software = ""
+        var hasTime = false; var hasGps = false
+        runCatching {
+            val exif = android.media.ExifInterface(bytes.inputStream())
+            make = exif.getAttribute(android.media.ExifInterface.TAG_MAKE) ?: ""
+            model = exif.getAttribute(android.media.ExifInterface.TAG_MODEL) ?: ""
+            software = exif.getAttribute(android.media.ExifInterface.TAG_SOFTWARE) ?: ""
+            hasTime = exif.getAttribute(
+                android.media.ExifInterface.TAG_DATETIME_ORIGINAL) != null
+            hasGps = exif.getAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE) != null
+        }
+        val (c2pa, markers) = AiDetectLogic.scanMarkers(bytes)
+        val m = visualMetrics(bmp)
+        return AiDetectLogic.judgeImage(AiDetectLogic.ImageSignals(
+            cameraMake = make.trim(), cameraModel = model.trim(),
+            software = software.trim(), hasCaptureTime = hasTime, hasGps = hasGps,
+            hasC2pa = c2pa, generatorMarkers = markers,
+            noiseLevel = m[0], textureRegularity = m[1],
+            patternRepetition = m[2], edgeIrregularity = m[3]
+        ))
+    }
+
+    /**
+     * قياسات بصرية: [ضوضاء، انتظام نسيج، تكرار أنماط، تشوه حواف].
+     * ضوضاء = متوسط القيمة المطلقة للابلاسيان؛ انتظام = 1 - تشتت التدرج النسبي؛
+     * تكرار = تشابه متوسطات كتل 4×4؛ تشوه = نسبة حواف قوية معزولة بلا استمرار.
+     */
+    private fun visualMetrics(src: Bitmap): DoubleArray {
+        val size = 256
+        val bmp = Bitmap.createScaledBitmap(src, size, size, true)
+        val gray = DoubleArray(size * size)
+        for (y in 0 until size) for (x in 0 until size) {
+            val px = bmp.getPixel(x, y)
+            gray[y * size + x] = 0.299 * Color.red(px) +
+                0.587 * Color.green(px) + 0.114 * Color.blue(px)
+        }
+        var lapSum = 0.0; var lapCount = 0
+        val grads = mutableListOf<Double>()
+        var isolatedEdges = 0; var strongEdges = 0
+        for (y in 1 until size - 1) for (x in 1 until size - 1) {
+            val c = gray[y * size + x]
+            val lap = kotlin.math.abs(4 * c - gray[y * size + x - 1] -
+                gray[y * size + x + 1] - gray[(y - 1) * size + x] -
+                gray[(y + 1) * size + x])
+            lapSum += lap; lapCount++
+            val gx = kotlin.math.abs(gray[y * size + x + 1] - gray[y * size + x - 1])
+            val gy = kotlin.math.abs(gray[(y + 1) * size + x] - gray[(y - 1) * size + x])
+            val g = gx + gy
+            if ((x + y) % 7 == 0) grads += g
+            if (g > 60) {
+                strongEdges++
+                val gx2 = kotlin.math.abs(gray[y * size + x + 2.coerceAtMost(size - 1 - x)] - c)
+                if (gx2 < 8 && gy < 8) isolatedEdges++
+            }
+        }
+        val noise = if (lapCount > 0) lapSum / lapCount / 4.0 else 0.0
+        val gMean = if (grads.isEmpty()) 0.0 else grads.average()
+        val gSd = if (grads.size < 2) 0.0 else kotlin.math.sqrt(
+            grads.sumOf { (it - gMean) * (it - gMean) } / grads.size)
+        val regularity = if (gMean > 0)
+            (1.0 - (gSd / (gMean * 2.2))).coerceIn(0.0, 1.0) else 0.0
+        // تكرار الأنماط: تشابه متوسطات كتل 4×4
+        val blocks = mutableListOf<Double>()
+        val bs = size / 4
+        for (by in 0 until 4) for (bx in 0 until 4) {
+            var sum = 0.0
+            for (y in by * bs until (by + 1) * bs step 4)
+                for (x in bx * bs until (bx + 1) * bs step 4) sum += gray[y * size + x]
+            blocks += sum
+        }
+        var simPairs = 0; var totalPairs = 0
+        for (i in blocks.indices) for (j in i + 1 until blocks.size) {
+            totalPairs++
+            val d = kotlin.math.abs(blocks[i] - blocks[j]) /
+                maxOf(1.0, maxOf(blocks[i], blocks[j]))
+            if (d < 0.04) simPairs++
+        }
+        val repetition = if (totalPairs > 0) simPairs.toDouble() / totalPairs else 0.0
+        val edge = if (strongEdges > 0)
+            (isolatedEdges.toDouble() / strongEdges).coerceIn(0.0, 1.0) else 0.0
+        return doubleArrayOf(noise, regularity, repetition, edge)
+    }
+
+    private fun showAiVerdict(kind: String, verdict: AiDetectLogic.Verdict) {
+        val box = aiResultBox ?: return
+        box.removeAllViews()
+        aiStatus?.text = ""
+        val color = when {
+            verdict.aiScore >= 65 -> Color.rgb(248, 113, 113)
+            verdict.aiScore <= 35 -> green
+            else -> gold
+        }
+        box.addView(TextView(this).apply {
+            text = "$kind: ${verdict.label}\n" +
+                "درجة ترجيح التوليد: ${verdict.aiScore}٪"
+            setTextColor(color); textSize = 19f; typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 10, 0, 12)
+        })
+        box.addView(TextView(this).apply {
+            text = "الأدلة:"; setTextColor(Color.WHITE)
+            textSize = 16f; typeface = Typeface.DEFAULT_BOLD
+        })
+        for (e in verdict.evidence) {
+            val sign = when {
+                e.aiPoints > 0 -> "🤖 +${e.aiPoints}"
+                e.aiPoints < 0 -> "📷 ${e.aiPoints}"
+                else -> "⚖ 0"
+            }
+            box.addView(TextView(this).apply {
+                text = "$sign  ${e.text}"
+                setTextColor(Color.LTGRAY); textSize = 14f; setPadding(0, 6, 0, 6)
+            })
+        }
+        box.addView(TextView(this).apply {
+            text = "تقدير احتمالي بأدلة قابلة للقياس، لا إثبات قاطع."
+            setTextColor(gold); textSize = 13f; setPadding(0, 12, 0, 8)
+        })
+        addHistory("كشف توليد $kind: ${verdict.label} (${verdict.aiScore}٪)")
     }
 
     // ---------- صفحة الحرارة ----------

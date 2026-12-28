@@ -378,4 +378,84 @@ object SearchLogic {
         appendLine("تنبيه: العدد والنتائج ما ظهر علنًا وفُهرس في محركات البحث، وقد لا تشمل المنشورات الخاصة أو غير المفهرسة.")
         appendLine("© 2026 وقاص عباس جاويش — جميع الحقوق محفوظة.")
     }
+
+    // ---------- بحث الصور المشابهة: تحليل استجابة خدمة البحث العكسي ----------
+
+    data class SimilarImage(
+        val thumbUrl: String,
+        val title: String,
+        val domain: String,
+        val pageUrl: String,
+        val origUrl: String = "",
+        val exact: Boolean = false
+    )
+
+    /** فك هروب JSON داخل نصوص الاستجابة: \uXXXX و\/ و\". */
+    fun unescapeJson(s: String): String = s
+        .replace(Regex("\\\\u([0-9a-fA-F]{4})")) { m ->
+            m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: m.value
+        }
+        .replace("\\/", "/").replace("\\\"", "\"").replace("\\\\", "\\")
+
+    private fun jsonField(block: String, field: String): String =
+        Regex("\"$field\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+            .find(block)?.groupValues?.get(1)?.let { unescapeJson(it) } ?: ""
+
+    private fun absUrl(u: String): String = when {
+        u.startsWith("//") -> "https:$u"
+        else -> u
+    }
+
+    /**
+     * تحليل استجابة خدمة البحث العكسي (Yandex CBIR) إلى بيانات منظمة.
+     * صفحة «المواقع»: cbirSites.sites[] بعنوان ووصف ورابط ومصغرة وأصلية.
+     * صفحة «المشابهة»: thumb + snippet{title,url,domain} لكل عنصر.
+     */
+    fun parseSimilarImages(response: String): List<SimilarImage> {
+        val html = unescapeHtml(response)
+        val out = mutableListOf<SimilarImage>()
+        // مواقع النشر الدقيقة
+        val siteBlocks = Regex(
+            "\\{\"title\":\"((?:[^\"\\\\]|\\\\.)*)\",\"description\":\"((?:[^\"\\\\]|\\\\.)*)\"," +
+            "\"url\":\"((?:[^\"\\\\]|\\\\.)*)\",\"domain\":\"([^\"]*)\"," +
+            "\"thumb\":\\{\"url\":\"([^\"]*)\"[^}]*\\}" +
+            "(?:,\"originalImage\":\\{\"url\":\"([^\"]*)\")?"
+        ).findAll(html)
+        for (m in siteBlocks) {
+            val page = unescapeJson(m.groupValues[3])
+            if (!page.startsWith("http")) continue
+            out += SimilarImage(
+                thumbUrl = absUrl(unescapeJson(m.groupValues[5])),
+                title = unescapeJson(m.groupValues[1]),
+                domain = m.groupValues[4],
+                pageUrl = page,
+                origUrl = absUrl(unescapeJson(m.groupValues.getOrElse(6) { "" })),
+                exact = true
+            )
+        }
+        // الصور المشابهة
+        val simBlocks = Regex(
+            "\"thumb\":\\{\"url\":\"([^\"]*)\"[^}]*\\},\"snippet\":\\{" +
+            "\"title\":\"((?:[^\"\\\\]|\\\\.)*)\"" +
+            "(?:,\"hasTitle\":(?:true|false))?(?:,\"text\":\"((?:[^\"\\\\]|\\\\.)*)\")?" +
+            ",\"url\":\"((?:[^\"\\\\]|\\\\.)*)\",\"domain\":\"([^\"]*)\""
+        ).findAll(html)
+        for (m in simBlocks) {
+            val page = unescapeJson(m.groupValues[4])
+            if (!page.startsWith("http")) continue
+            out += SimilarImage(
+                thumbUrl = absUrl(unescapeJson(m.groupValues[1])),
+                title = unescapeJson(m.groupValues[2]),
+                domain = m.groupValues[5],
+                pageUrl = page,
+                exact = false
+            )
+        }
+        val seen = mutableSetOf<String>()
+        return out.filter { seen.add(normalizeUrl(it.pageUrl) + "|" + it.thumbUrl) }
+    }
+
+    /** معرّف البحث العكسي من استجابة الرفع JSON. */
+    fun parseCbirId(uploadResponse: String): String =
+        jsonField(uploadResponse, "cbirId")
 }

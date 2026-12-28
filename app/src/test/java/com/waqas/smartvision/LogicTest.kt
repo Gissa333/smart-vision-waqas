@@ -187,4 +187,96 @@ class LogicTest {
         assertEquals(true, NameLogic.isGeneric("Home good"))
         assertEquals(false, NameLogic.isGeneric("Chair"))
     }
+
+    @Test fun parseSimilarImagesSitesAndSimilar() {
+        // استجابة مواقع نشر دقيقة كما ترجعها خدمة البحث العكسي
+        val sites = "&quot;cbirSites&quot;:{&quot;sites&quot;:[{&quot;title&quot;:&quot;جوزيف ميرفي أبجد&quot;," +
+            "&quot;description&quot;:&quot;نشر سنة 2022.&quot;," +
+            "&quot;url&quot;:&quot;https://www.abjjad.com/author/1&quot;,&quot;domain&quot;:&quot;abjjad.com&quot;," +
+            "&quot;thumb&quot;:{&quot;url&quot;:&quot;//avatars.mds.yandex.net/i?id=abc&amp;n=13&quot;,&quot;height&quot;:90}," +
+            "&quot;originalImage&quot;:{&quot;url&quot;:&quot;https://cdn.abjjad.com/cover.png&quot;}}]}"
+        val fromSites = SearchLogic.parseSimilarImages(sites)
+        assertEquals(1, fromSites.size)
+        assertEquals("https://avatars.mds.yandex.net/i?id=abc&n=13", fromSites[0].thumbUrl)
+        assertEquals("جوزيف ميرفي أبجد", fromSites[0].title)
+        assertEquals("abjjad.com", fromSites[0].domain)
+        assertEquals("https://www.abjjad.com/author/1", fromSites[0].pageUrl)
+        assertEquals("https://cdn.abjjad.com/cover.png", fromSites[0].origUrl)
+        assertEquals(true, fromSites[0].exact)
+
+        // استجابة صور مشابهة: thumb + snippet
+        val similar = "\"thumb\":{\"url\":\"//avatars.mds.yandex.net/i?id=xyz&n=13\",\"w\":192}," +
+            "\"snippet\":{\"title\":\"غلاف كتاب\",\"hasTitle\":true,\"text\":\"وصف\"," +
+            "\"url\":\"https://example.com/book\",\"domain\":\"example.com\"}"
+        val fromSimilar = SearchLogic.parseSimilarImages(similar)
+        assertEquals(1, fromSimilar.size)
+        assertEquals("غلاف كتاب", fromSimilar[0].title)
+        assertEquals("example.com", fromSimilar[0].domain)
+        assertEquals(false, fromSimilar[0].exact)
+    }
+
+    @Test fun parseCbirIdFromUploadResponse() {
+        val resp = "{\"blocks\":[{\"params\":{\"cbirId\":\"1571230/abcDEF\"}}]}"
+        assertEquals("1571230/abcDEF", SearchLogic.parseCbirId(resp))
+        assertEquals("", SearchLogic.parseCbirId("{}"))
+    }
+
+    @Test fun aiImageCameraExifIsNatural() {
+        val v = AiDetectLogic.judgeImage(AiDetectLogic.ImageSignals(
+            cameraMake = "samsung", cameraModel = "SM-S918B",
+            hasCaptureTime = true, hasGps = true,
+            noiseLevel = 6.0, textureRegularity = 0.3,
+            patternRepetition = 0.1, edgeIrregularity = 0.2))
+        assertTrue(v.label.contains("طبيعية"))
+        assertTrue(v.aiScore <= 35)
+        assertTrue(v.evidence.any { it.text.contains("EXIF") })
+    }
+
+    @Test fun aiImageGeneratorMarkerIsGenerated() {
+        val v = AiDetectLogic.judgeImage(AiDetectLogic.ImageSignals(
+            hasC2pa = true, generatorMarkers = listOf("trainedalgorithmicmedia"),
+            noiseLevel = 0.5, textureRegularity = 0.9, patternRepetition = 0.7))
+        assertTrue(v.label.contains("مولّدة"))
+        assertTrue(v.aiScore >= 65)
+        assertTrue(v.evidence.any { it.text.contains("C2PA") })
+    }
+
+    @Test fun aiImageNoEvidenceIsUndecided() {
+        val v = AiDetectLogic.judgeImage(AiDetectLogic.ImageSignals(
+            cameraMake = "Canon", cameraModel = "EOS",
+            noiseLevel = 0.5, textureRegularity = 0.9))
+        assertTrue(v.evidence.isNotEmpty())
+        assertTrue(v.aiScore in 3..97)
+    }
+
+    @Test fun scanMarkersFindsGenerator() {
+        val bytes = "....c2pa....trainedAlgorithmicMedia....".toByteArray()
+        val (c2pa, markers) = AiDetectLogic.scanMarkers(bytes)
+        assertEquals(true, c2pa)
+        assertTrue(markers.isNotEmpty())
+        val clean = AiDetectLogic.scanMarkers("plain jpeg bytes".toByteArray())
+        assertEquals(false, clean.first); assertTrue(clean.second.isEmpty())
+    }
+
+    @Test fun aiTextStockPhrasesAndRegularSentences() {
+        val sentence = "من الجدير بالذكر أن هذا الأمر بالغ الأهمية في عالم اليوم المتغير بسرعة كبيرة. "
+        val v = AiDetectLogic.judgeText(sentence.repeat(6))
+        assertTrue(v.aiScore > 50)
+        assertTrue(v.evidence.any { it.text.contains("نمطية") })
+    }
+
+    @Test fun aiTextShortIsUndecided() {
+        val v = AiDetectLogic.judgeText("نص قصير جدا.")
+        assertTrue(v.label.contains("غير حاسم"))
+    }
+
+    @Test fun aiTextHumanVaried() {
+        val text = "مشيت أمس إلى السوق. كان مزدحمًا! " +
+            "اشتريت خبزًا وتمرًا وقهوة، ثم جلست عند صديقي القديم نتحدث عن أيام المدرسة " +
+            "وضحكنا كثيرًا حتى تعبنا. في الليل عدت متأخرًا، أمي كانت تنتظرني عند الباب، " +
+            "سألتني عن يومي فحكيت لها كل شيء بالتفصيل الممل والمضحك معًا دون ترتيب."
+        val v = AiDetectLogic.judgeText(text)
+        assertTrue(v.evidence.isNotEmpty())
+        assertTrue(v.aiScore < 65)
+    }
 }
