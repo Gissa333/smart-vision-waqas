@@ -11,8 +11,8 @@ android {
         applicationId = "com.waqas.smartvision"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.1.0"
     }
     signingConfigs { create("stable") {
         val p = System.getenv("RELEASE_STORE_FILE")
@@ -29,8 +29,24 @@ android {
         targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     // نماذج ML Kit تُفتح بـ AssetManager.openFd وتشترط عدم ضغطها داخل APK
-    androidResources { noCompress += listOf("tflite", "pb", "binarypb", "data", "bin") }
+    androidResources { noCompress += listOf("tflite", "pb", "binarypb", "data", "bin", "traineddata", "fb", "emd", "tfl", "bincfg") }
 }
+// بيانات Tesseract العربية مشفّرة نصيًا في المستودع وتُفك إلى assets عند البناء
+val decodeTessdata = tasks.register("decodeTessdata") {
+    val src = file("ara.traineddata.b64")
+    val outDir = layout.buildDirectory.dir("generated/tessdata/tessdata")
+    inputs.file(src); outputs.dir(outDir)
+    doLast {
+        val out = outDir.get().asFile; out.mkdirs()
+        val b64 = src.readText().replace(Regex("\\s"), "")
+        java.io.File(out, "ara.traineddata").writeBytes(java.util.Base64.getDecoder().decode(b64))
+    }
+}
+android { sourceSets { getByName("main") {
+    assets.srcDir(layout.buildDirectory.dir("generated/tessdata"))
+} } }
+tasks.named("preBuild") { dependsOn(decodeTessdata) }
+
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
@@ -44,5 +60,10 @@ dependencies {
     implementation("com.google.mlkit:object-detection:17.0.2")
     implementation("com.google.mlkit:image-labeling:17.0.9")
     implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    implementation("com.google.mlkit:face-detection:16.1.7")
+    // قراءة العربية: ML Kit لا يدعم العربية، فتُقرأ بـTesseract وبيانات ara مضمّنة
+    implementation("com.rmtheis:tess-two:9.1.0")
     testImplementation("junit:junit:4.13.2")
 }

@@ -109,4 +109,27 @@ class LogicTest {
         assertNull(SafeInit.create<Int> { throw UnsatisfiedLinkError("native") })
         assertNull(SafeInit.create<Int> { throw IllegalStateException("model") })
     }
+
+    @Test fun countSimilarGroupsAndSorts() {
+        assertEquals(listOf("كرسي" to 3, "طاولة" to 1),
+            CountLogic.countSimilar(listOf("كرسي", "طاولة", "كرسي", "كرسي")))
+        assertEquals("", CountLogic.describe(emptyList()))
+    }
+
+    @Test fun colorNamesArabic() {
+        assertEquals("أحمر", ColorLogic.nameAr(220, 30, 30))
+        assertEquals("أخضر", ColorLogic.nameAr(30, 180, 60))
+        assertEquals("أزرق", ColorLogic.nameAr(30, 80, 220))
+        assertEquals("أبيض", ColorLogic.nameAr(250, 250, 250))
+        assertEquals("أسود", ColorLogic.nameAr(5, 5, 5))
+        assertEquals("أصفر", ColorLogic.nameAr(240, 220, 40))
+    }
+
+    @Test fun sourceSearchLogic() {
+        val item = SearchLogic.ResultItem("منشور", "https://www.tiktok.com/@waqas/video/1", "نص مميز طويل")
+        assertEquals("تيك توك", item.platform)
+        assertEquals("@waqas", item.account)
+        assertEquals(1, SearchLogic.accountsOf(listOf(item)).size)
+        assertTrue(SearchLogic.exactQuery("جملة مميزة طويلة بما يكفي للبحث").startsWith("\""))
+    }
 }

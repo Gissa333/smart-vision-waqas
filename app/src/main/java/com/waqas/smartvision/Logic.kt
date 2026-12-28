@@ -163,3 +163,48 @@ object SafeInit {
         null
     }
 }
+
+/** عدّ الأشياء المتشابهة: تجميع التسميات مع عدد كل نوع، الأكثر أولًا. */
+object CountLogic {
+    fun countSimilar(labels: List<String>): List<Pair<String, Int>> =
+        labels.filter { it.isNotBlank() }.groupingBy { it }.eachCount().entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .map { it.key to it.value }
+    fun describe(labels: List<String>): String =
+        countSimilar(labels).joinToString("، ") { "${it.first} ×${it.second}" }
+}
+
+/** تسمية لون عربية من RGB عبر HSV، مع درجة فاتح/غامق. */
+object ColorLogic {
+    fun nameAr(r: Int, g: Int, b: Int): String {
+        val max = maxOf(r, g, b); val min = minOf(r, g, b)
+        val v = max / 255f
+        val s = if (max == 0) 0f else (max - min).toFloat() / max
+        if (v < 0.12f) return "أسود"
+        if (s < 0.12f) return when {
+            v > 0.92f -> "أبيض"; v > 0.65f -> "رمادي فاتح"
+            v > 0.35f -> "رمادي"; else -> "رمادي غامق"
+        }
+        var h = when (max) {
+            r -> 60f * (((g - b).toFloat() / (max - min)) % 6f)
+            g -> 60f * ((b - r).toFloat() / (max - min) + 2f)
+            else -> 60f * ((r - g).toFloat() / (max - min) + 4f)
+        }
+        if (h < 0) h += 360f
+        val base = when {
+            h < 15 || h >= 345 -> "أحمر"
+            h < 45 -> if (v < 0.55f) "بني" else "برتقالي"
+            h < 70 -> "أصفر"
+            h < 160 -> "أخضر"
+            h < 195 -> "سماوي"
+            h < 255 -> "أزرق"
+            h < 290 -> "بنفسجي"
+            else -> "وردي"
+        }
+        return when {
+            v > 0.85f && s < 0.45f -> "$base فاتح"
+            v < 0.35f -> "$base غامق"
+            else -> base
+        }
+    }
+}

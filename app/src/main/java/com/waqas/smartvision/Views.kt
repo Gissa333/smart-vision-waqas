@@ -12,6 +12,7 @@ import android.view.View
 /** طبقة رسم فوق الكاميرا: إطارات الأشياء ومسارات التتبع ونقاط الوضعية ومنطقة التنبيه. */
 class OverlayView(ctx: Context) : View(ctx) {
     var tracks: List<Track> = emptyList()
+    var faces: List<BoxF> = emptyList()
     var posePoints: List<Pair<Float, Float>> = emptyList()
     var poseLines: List<Pair<Int, Int>> = emptyList()
     var zone: BoxF? = null
@@ -97,6 +98,14 @@ class OverlayView(ctx: Context) : View(ctx) {
             val bg = Paint().apply { color = Color.argb(170, 0, 0, 0) }
             canvas.drawRoundRect(RectF(rect.left, rect.top - 52f, rect.left + tw + 20f, rect.top - 4f), 10f, 10f, bg)
             canvas.drawText(label, rect.left + 10f, rect.top - 14f, textPaint)
+        }
+        // إطارات الوجوه: كشف وعدد فقط، دون أي تعرف على الهوية
+        faces.forEachIndexed { i, f ->
+            boxPaint.color = Color.rgb(244, 114, 182)
+            val rect = RectF(x(f.l), y(f.t), x(f.r), y(f.b))
+            canvas.drawRoundRect(rect, 18f, 18f, boxPaint)
+            textPaint.color = Color.WHITE
+            canvas.drawText("وجه ${i + 1}", rect.left + 10f, rect.top - 14f, textPaint)
         }
         // هيكل وضعية الجسم
         if (posePoints.isNotEmpty()) {

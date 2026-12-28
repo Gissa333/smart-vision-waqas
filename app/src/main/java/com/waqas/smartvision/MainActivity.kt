@@ -2,6 +2,10 @@
 package com.waqas.smartvision
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -15,6 +19,11 @@ import android.media.ToneGenerator
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.speech.tts.TextToSpeech
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -32,6 +41,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -47,6 +57,19 @@ import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import com.google.mlkit.vision.pose.PoseDetection
 import com.google.mlkit.vision.pose.PoseLandmark
 import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.googlecode.tesseract.android.TessBaseAPI
+import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -71,6 +94,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var labelsText: TextView
     private var frontCamera = false
     private var motionMode = false
+    private var mode = "detect" // detect|motion|text|barcode|faces|colors
+    private var soundOn = true
+    private var nightOn = false
+    private var camera: Camera? = null
+    private var tts: TextToSpeech? = null
+    private var lastSpoken = ""
+    private var lastSpeakMs = 0L
+    @Volatile private var lastFrame: Bitmap? = null
+    @Volatile private var lastFrameMs = 0L
+    private var lastOcrText = ""
+    private var lastBarcode = ""
+    private var lastFaces: List<BoxF> = emptyList()
+    private var lastGalleryUri: Uri? = null
+    private var lastGalleryBmp: Bitmap? = null
+    private var sourceTextInput: EditText? = null
+    private var sourceUrlInput: EditText? = null
+    private var sourceResultsBox: LinearLayout? = null
+    private var sourceStatus: TextView? = null
+    private var sourceImageUri: Uri? = null
     private var poseEnabled = true
     private var zoneEdit = false
     private val tracker = Tracker()
@@ -105,6 +147,20 @@ class MainActivity : AppCompatActivity() {
             )
         }
     }
+    private val textRecognizer by lazy {
+        SafeInit.create { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    }
+    private val barcodeScanner by lazy {
+        SafeInit.create { BarcodeScanning.getClient() }
+    }
+    private val faceDetector by lazy {
+        SafeInit.create { FaceDetection.getClient(
+            FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setMinFaceSize(0.12f).build()) }
+    }
+    @Volatile private var tess: TessBaseAPI? = null
+    @Volatile private var tessFailed = false
     @Volatile private var analysisDisabled = false
 
     // الحرارة والسجل
@@ -129,6 +185,13 @@ class MainActivity : AppCompatActivity() {
     private val galleryLauncher =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null) analyzeGalleryImage(uri)
+        }
+    private val sourceImageLauncher =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) {
+                sourceImageUri = uri
+                sourceStatus?.text = "اختيرت صورة. اضغط «ابحث عكسيًا» لعرض الصور المشابهة وأماكن نشرها."
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -162,7 +225,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER; setPadding(16, 28, 16, 8)
         })
         root.addView(TextView(this).apply {
-            text = "كشف أشياء وتصنيف وتتبع حركة بالذكاء الاصطناعي على الجهاز"
+            text = "كشف وتصنيف وتتبع ونص وباركود ووجوه وألوان ومصدر صورة ونص"
             textSize = 13f; setTextColor(accent); gravity = Gravity.CENTER
             setPadding(16, 0, 16, 14)
         })
@@ -172,14 +235,15 @@ class MainActivity : AppCompatActivity() {
         pages["camera"] = buildCameraPage()
         pages["temp"] = buildTempPage()
         pages["history"] = buildHistoryPage()
+        pages["source"] = buildSourcePage()
         pages["about"] = buildAboutPage()
         pages.values.forEach { content.addView(it) }
 
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("camera" to "📷 الكاميرا", "temp" to "🌡 الحرارة",
+        listOf("camera" to "📷 الكاميرا", "source" to "🔎 المصدر", "temp" to "🌡 الحرارة",
             "history" to "🗂 السجل", "about" to "© الحقوق").forEach { (key, title) ->
             val b = Button(this).apply {
-                text = title; textSize = 15f
+                text = title; textSize = 13f
                 setOnClickListener { showPage(key) }
             }
             tabButtons[key] = b
@@ -215,22 +279,28 @@ class MainActivity : AppCompatActivity() {
     // ---------- صفحة الكاميرا ----------
     private fun buildCameraPage(): View {
         val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val modes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val detectBtn = btn("🔍 كشف وتصنيف") { }
-        val motionBtn = btn("🏃 تتبع حركة") { }
+        val modeButtons = mutableMapOf<String, Button>()
         fun paintModes() {
-            detectBtn.setBackgroundColor(if (!motionMode) accent else card)
-            detectBtn.setTextColor(if (!motionMode) Color.BLACK else Color.WHITE)
-            motionBtn.setBackgroundColor(if (motionMode) accent else card)
-            motionBtn.setTextColor(if (motionMode) Color.BLACK else Color.WHITE)
+            modeButtons.forEach { (k, b) ->
+                b.setBackgroundColor(if (mode == k) accent else card)
+                b.setTextColor(if (mode == k) Color.BLACK else Color.WHITE)
+            }
+            motionMode = mode == "motion"
         }
-        detectBtn.setOnClickListener { motionMode = false; paintModes() }
-        motionBtn.setOnClickListener { motionMode = true; paintModes() }
+        val modeDefs = listOf(
+            "detect" to "🔍 كشف", "motion" to "🏃 حركة", "text" to "🔤 نص",
+            "barcode" to "▦ باركود", "faces" to "🙂 وجوه", "colors" to "🎨 ألوان")
+        for (chunk in modeDefs.chunked(3)) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((key, title) in chunk) {
+                val b = btn(title) { mode = key; paintModes()
+                    overlay.faces = emptyList(); overlay.invalidate() }
+                modeButtons[key] = b
+                row.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            page.addView(row)
+        }
         paintModes()
-        modes.addView(detectBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        modes.addView(motionBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        page.addView(modes)
-
         val frame = FrameLayout(this)
         previewView = PreviewView(this).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -272,7 +342,7 @@ class MainActivity : AppCompatActivity() {
         zoneBtn.setOnClickListener {
             zoneEdit = !zoneEdit
             zoneBtn.text = if (zoneEdit) "🎯 اسحب على الصورة لتحديد المنطقة" else "🎯 منطقة تنبيه"
-            if (zoneEdit) { motionMode = true; paintModes() }
+            if (zoneEdit) { mode = "motion"; paintModes() }
         }
         row2.addView(poseBtn, LinearLayout.LayoutParams(0, -2, 1f))
         row2.addView(zoneBtn, LinearLayout.LayoutParams(0, -2, 1f))
@@ -281,6 +351,43 @@ class MainActivity : AppCompatActivity() {
             toast("صُفّر عدّاد الحركة والمسارات.")
         }, LinearLayout.LayoutParams(0, -2, 1f))
         page.addView(row2)
+        val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val soundBtn = btn("🔊 الصوت: يعمل") { }
+        soundBtn.setOnClickListener {
+            soundOn = !soundOn
+            soundBtn.text = if (soundOn) "🔊 الصوت: يعمل" else "🔇 الصوت: صامت"
+            if (!soundOn) tts?.stop()
+        }
+        val nightBtn = btn("🌙 ليلي/كشاف") { }
+        nightBtn.setOnClickListener {
+            nightOn = !nightOn
+            val cam = camera
+            if (cam == null || !cam.cameraInfo.hasFlashUnit()) {
+                nightOn = false; toast("لا كشاف متاحًا في هذه الكاميرا.")
+            } else {
+                try { cam.cameraControl.enableTorch(nightOn) } catch (e: Throwable) { }
+                nightBtn.text = if (nightOn) "🌙 الليلي: يعمل" else "🌙 ليلي/كشاف"
+                toast(if (nightOn) "وضع المراقبة الليلي: الكشاف يعمل." else "أُطفئ الكشاف.")
+            }
+        }
+        row3.addView(soundBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        row3.addView(nightBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        row3.addView(btn("📸 لقطة مؤطرة") { saveFramedSnapshot() },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        page.addView(row3)
+        val row4 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row4.addView(btn("📋 نسخ النص/الباركود") {
+            val txt = when (mode) { "barcode" -> lastBarcode else -> lastOcrText }
+            if (txt.isBlank()) toast("لا نص أو باركود مقروء بعد.")
+            else { copyText(txt); toast("نُسخ إلى الحافظة.") }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        row4.addView(btn("🔎 مصدر النص") {
+            if (lastOcrText.isBlank()) toast("اقرأ نصًا أولًا في وضع النص.")
+            else { showPage("source"); sourceTextInput?.setText(lastOcrText); startSourceTextSearch() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        row4.addView(btn("🙂 لقطة وجه") { saveFaceSnapshot() },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        page.addView(row4)
         return page
     }
 
@@ -331,7 +438,7 @@ class MainActivity : AppCompatActivity() {
                 else CameraSelector.DEFAULT_BACK_CAMERA
             try {
                 provider.unbindAll()
-                provider.bindToLifecycle(this, selector, preview, analysis)
+                camera = provider.bindToLifecycle(this, selector, preview, analysis)
                 overlay.mirror = frontCamera
             } catch (e: Throwable) {
                 runOnUiThread {
@@ -356,9 +463,159 @@ class MainActivity : AppCompatActivity() {
         val imgH = if (rotation == 90 || rotation == 270) proxy.width else proxy.height
         val input = InputImage.fromMediaImage(media, rotation)
         val now = System.currentTimeMillis()
+        // حفظ إطار حديث للقطات والألوان وقراءة العربية
+        if (now - lastFrameMs > 600) {
+            lastFrameMs = now
+            try {
+                val bmp = proxy.toBitmap()
+                val rotated = if (rotation == 0) bmp else {
+                    val m = android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }
+                    Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                }
+                lastFrame = if (frontCamera) {
+                    val m = android.graphics.Matrix().apply { postScale(-1f, 1f) }
+                    Bitmap.createBitmap(rotated, 0, 0, rotated.width, rotated.height, m, true)
+                } else rotated
+            } catch (e: Throwable) { }
+        }
 
         var pending = 1
         fun done() { if (--pending == 0) { analyzing = false; proxy.close() } }
+
+        when (mode) {
+            "text" -> {
+                if (now - lastLabelMs < 1800) { analyzing = false; proxy.close(); return }
+                lastLabelMs = now
+                val bmp = lastFrame
+                val recognizer = textRecognizer
+                if (recognizer != null) {
+                    pending++
+                    recognizer.process(input)
+                        .addOnSuccessListener { result ->
+                            val latin = result.text.trim()
+                            // العربية بـTesseract في خيط التحليل نفسه
+                            Thread {
+                                val arabic = bmp?.let { ocrArabic(it) } ?: ""
+                                val combined = listOf(arabic, latin)
+                                    .filter { it.isNotBlank() }.distinct().joinToString("\n")
+                                runOnUiThread {
+                                    if (combined.isNotBlank()) {
+                                        lastOcrText = combined
+                                        camInfo.text = "النص المقروء:"
+                                        labelsText.text = combined
+                                    } else {
+                                        camInfo.text = "وجّه الكاميرا نحو نص واضح وقريب…"
+                                    }
+                                }
+                            }.start()
+                        }
+                        .addOnCompleteListener { done() }
+                } else if (bmp != null) {
+                    Thread {
+                        val arabic = ocrArabic(bmp)
+                        runOnUiThread {
+                            if (arabic.isNotBlank()) {
+                                lastOcrText = arabic; labelsText.text = arabic
+                                camInfo.text = "النص المقروء:"
+                            }
+                        }
+                    }.start()
+                }
+                done(); return
+            }
+            "barcode" -> {
+                val scanner = barcodeScanner
+                if (scanner == null) {
+                    analyzing = false; proxy.close()
+                    runOnUiThread { camInfo.text = "تعذّر تشغيل قارئ الباركود: " +
+                        (SafeInit.lastError ?: "سبب غير معروف") }
+                    return
+                }
+                scanner.process(input)
+                    .addOnSuccessListener { codes ->
+                        val first = codes.firstOrNull()
+                        runOnUiThread {
+                            if (first == null) {
+                                camInfo.text = "وجّه الكاميرا نحو باركود أو رمز QR…"
+                            } else {
+                                val value = first.rawValue ?: first.displayValue ?: ""
+                                lastBarcode = value
+                                val kind = when (first.format) {
+                                    Barcode.FORMAT_QR_CODE -> "QR"
+                                    Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8 -> "EAN"
+                                    Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E -> "UPC"
+                                    Barcode.FORMAT_CODE_128, Barcode.FORMAT_CODE_39 -> "Code"
+                                    else -> "باركود"
+                                }
+                                camInfo.text = "قُرئ $kind:"
+                                labelsText.text = value
+                                if (value != lastSpoken) speak("قُرئ باركود")
+                                addHistoryOnce("باركود $kind: $value")
+                            }
+                        }
+                    }
+                    .addOnCompleteListener { done() }
+                return
+            }
+            "faces" -> {
+                val detector = faceDetector
+                if (detector == null) {
+                    analyzing = false; proxy.close()
+                    runOnUiThread { camInfo.text = "تعذّر تشغيل كشف الوجوه: " +
+                        (SafeInit.lastError ?: "سبب غير معروف") }
+                    return
+                }
+                detector.process(input)
+                    .addOnSuccessListener { faces ->
+                        val boxes = faces.map { f ->
+                            val b = f.boundingBox
+                            BoxF(b.left.toFloat() / imgW, b.top.toFloat() / imgH,
+                                b.right.toFloat() / imgW, b.bottom.toFloat() / imgH)
+                        }
+                        runOnUiThread {
+                            lastFaces = boxes
+                            overlay.imgW = imgW; overlay.imgH = imgH
+                            overlay.faces = boxes; overlay.tracks = emptyList()
+                            overlay.invalidate()
+                            camInfo.text = "وجوه مكتشفة: ${boxes.size} (كشف وعدد فقط، دون تعرف على الهوية)"
+                            labelsText.text = if (boxes.isEmpty()) "وجّه الكاميرا نحو وجه…"
+                                else "اضغط «لقطة وجه» لحفظ لقطة مؤطرة في المعرض."
+                        }
+                    }
+                    .addOnCompleteListener { done() }
+                return
+            }
+            "colors" -> {
+                analyzing = false; proxy.close()
+                val bmp = lastFrame ?: return
+                // متوسط لون منطقة المركز
+                val cx = bmp.width / 2; val cy = bmp.height / 2
+                val rad = maxOf(4, minOf(bmp.width, bmp.height) / 20)
+                var r = 0L; var g = 0L; var b = 0L; var n = 0
+                var yy = cy - rad
+                while (yy <= cy + rad) {
+                    var xx = cx - rad
+                    while (xx <= cx + rad) {
+                        if (xx in 0 until bmp.width && yy in 0 until bmp.height) {
+                            val px = bmp.getPixel(xx, yy)
+                            r += Color.red(px); g += Color.green(px); b += Color.blue(px); n++
+                        }
+                        xx += 4
+                    }
+                    yy += 4
+                }
+                if (n > 0) {
+                    val rr = (r / n).toInt(); val gg = (g / n).toInt(); val bb = (b / n).toInt()
+                    val name = ColorLogic.nameAr(rr, gg, bb)
+                    runOnUiThread {
+                        camInfo.text = "لون مركز الصورة: $name"
+                        labelsText.text = "RGB($rr, $gg, $bb) — وجّه مركز الكاميرا نحو اللون المطلوب."
+                        speak(name)
+                    }
+                }
+                return
+            }
+        }
 
         val pose = poseDetector
         if (motionMode && poseEnabled && pose != null) {
@@ -408,7 +665,6 @@ class MainActivity : AppCompatActivity() {
             }
             .addOnCompleteListener { done() }
       } catch (e: Throwable) {
-        // أي فشل في تحليل إطار لا يُسقط التطبيق؛ نوقف التحليل ونبقي الواجهة.
         analyzing = false
         analysisDisabled = true
         try { proxy.close() } catch (ignored: Throwable) { }
@@ -427,9 +683,8 @@ class MainActivity : AppCompatActivity() {
             "متتبَّع الآن: ${tracks.size} • يتحرك: $moving • أحداث حركة: ${tracker.motionEvents}"
         else
             "أشياء مكتشفة: ${tracks.size}" +
-                if (tracks.isNotEmpty()) " — " + tracks.joinToString("، ") {
-                    "${it.label} ${(it.confidence * 100).toInt()}%"
-                } else ""
+                if (tracks.isNotEmpty()) " — " + CountLogic.describe(tracks.map { it.label })
+                else ""
         // تنبيه منطقة الحركة
         val zone = overlay.zone
         val alert = zone != null && tracks.any { it.moving && zone.containsCenterOf(it.box) }
@@ -447,6 +702,8 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) { }
             toast("⚠ حركة داخل منطقة التنبيه!")
         }
+        if (!motionMode && tracks.isNotEmpty())
+            speak(tracks.maxByOrNull { it.confidence }?.label ?: "")
         overlay.invalidate()
     }
 
@@ -486,6 +743,7 @@ class MainActivity : AppCompatActivity() {
     private fun analyzeGalleryImage(uri: Uri) {
         try {
             val bmp = decodeSampled(uri, 1280) ?: run { toast("تعذّر قراءة الصورة."); return }
+            lastGalleryUri = uri; lastGalleryBmp = bmp
             val input = InputImage.fromBitmap(bmp, 0)
             val singleDetector = SafeInit.create {
                 ObjectDetection.getClient(
@@ -517,6 +775,29 @@ class MainActivity : AppCompatActivity() {
                     val pct = ((label?.confidence ?: 0f) * 100).toInt()
                     names.add("$name $pct%")
                     canvas.drawText("$name $pct%", b.left + 6f, maxOf(tp.textSize, b.top - 8f), tp)
+                }
+                // قراءة نص وباركود ووجوه ولون من الصورة نفسها
+                Thread {
+                    val arabic = ocrArabic(bmp)
+                    runOnUiThread {
+                        if (arabic.isNotBlank()) {
+                            lastOcrText = arabic
+                            labelsText.text = "نص الصورة: $arabic"
+                        }
+                    }
+                }.start()
+                textRecognizer?.process(input)?.addOnSuccessListener { result ->
+                    val latin = result.text.trim()
+                    if (latin.isNotBlank() && lastOcrText.isBlank()) lastOcrText = latin
+                    else if (latin.isNotBlank() && !lastOcrText.contains(latin))
+                        lastOcrText = lastOcrText + "\n" + latin
+                }
+                barcodeScanner?.process(input)?.addOnSuccessListener { codes ->
+                    codes.firstOrNull()?.rawValue?.let { lastBarcode = it }
+                }
+                faceDetector?.process(input)?.addOnSuccessListener { faces ->
+                    if (faces.isNotEmpty())
+                        toast("وجوه في الصورة: ${faces.size} (عدد فقط، دون تعرف على الهوية)")
                 }
                 val labeler = imageLabeler
                 if (labeler == null) {
@@ -554,17 +835,432 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
         })
         layout.addView(TextView(this).apply {
-            text = "الأشياء المكتشفة (${names.size}): " +
+            text = "الأشياء المكتشفة (${names.size}) — " +
+                CountLogic.describe(names.map { it.substringBeforeLast(" ") }) + "\n" +
                 names.joinToString("، ").ifEmpty { "لم يُكتشف شيء واضح" } +
                 "\nتصنيف الصورة: " + tags.ifEmpty { "لا وسوم واثقة" }
             setTextColor(Color.WHITE); textSize = 16f; setPadding(8, 16, 8, 16)
         })
         val dialog = android.app.AlertDialog.Builder(this).setView(layout)
             .setPositiveButton("إغلاق", null).create()
+        layout.addView(btn("📋 نسخ النص المقروء") {
+            if (lastOcrText.isBlank()) toast("لا نص مقروءًا في الصورة بعد.")
+            else { copyText(lastOcrText); toast("نُسخ النص.") }
+        })
+        layout.addView(btn("🔎 مصدر النص") {
+            dialog.dismiss()
+            if (lastOcrText.isBlank()) toast("لا نص مقروءًا في الصورة بعد.")
+            else { showPage("source"); sourceTextInput?.setText(lastOcrText); startSourceTextSearch() }
+        })
+        layout.addView(btn("🔎 مصدر الصورة (بحث عكسي)") {
+            dialog.dismiss(); showPage("source")
+            sourceImageUri = lastGalleryUri; startSourceImageSearch()
+        })
         layout.addView(btn("مشاركة التقرير") {
             shareText("تقرير عين وقاص الذكية\nالأشياء: ${names.joinToString("، ")}\nالتصنيف: $tags")
         })
         dialog.show()
+    }
+
+
+    // ---------- صوت ونسخ ولقطات وقراءة عربية ----------
+    private var lastHistoryEntry = ""
+    private fun addHistoryOnce(entry: String) {
+        if (entry == lastHistoryEntry) return
+        lastHistoryEntry = entry; addHistory(entry)
+    }
+    private fun copyText(txt: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("عين وقاص الذكية", txt))
+    }
+    private fun speak(text: String) {
+        if (!soundOn || text.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (text == lastSpoken && now - lastSpeakMs < 6000) return
+        if (now - lastSpeakMs < 2500) return
+        lastSpoken = text; lastSpeakMs = now
+        try {
+            if (tts == null) {
+                tts = TextToSpeech(this) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        val ar = java.util.Locale("ar")
+                        if (tts?.isLanguageAvailable(ar) ?: -1 >= TextToSpeech.LANG_AVAILABLE)
+                            tts?.language = ar
+                        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sv")
+                    }
+                }
+            } else tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sv")
+        } catch (e: Throwable) { }
+    }
+
+    @Synchronized
+    private fun ocrArabic(bmp: Bitmap): String {
+        if (tessFailed) return ""
+        return try {
+            var api = tess
+            if (api == null) {
+                val dir = File(filesDir, "tesseract")
+                val dataDir = File(dir, "tessdata"); dataDir.mkdirs()
+                val dataFile = File(dataDir, "ara.traineddata")
+                if (!dataFile.exists() || dataFile.length() == 0L) {
+                    assets.open("tessdata/ara.traineddata").use { input ->
+                        dataFile.outputStream().use { input.copyTo(it) }
+                    }
+                }
+                api = TessBaseAPI()
+                if (!api.init(dir.absolutePath, "ara")) {
+                    tessFailed = true; return ""
+                }
+                api.pageSegMode = TessBaseAPI.PageSegMode.PSM_AUTO
+                tess = api
+            }
+            val scaled = if (bmp.width > 1600)
+                Bitmap.createScaledBitmap(bmp, 1600, bmp.height * 1600 / bmp.width, true) else bmp
+            api.setImage(scaled)
+            val text = api.utF8Text?.trim() ?: ""
+            api.clear()
+            // إبقاء الحروف العربية والأرقام وعلامات الترقيم فقط
+            text.lines().map { it.trim() }.filter { line ->
+                line.count { it in '\u0600'..'\u06FF' } >= 2
+            }.joinToString("\n")
+        } catch (e: Throwable) {
+            tessFailed = true; ""
+        }
+    }
+
+    private fun saveBitmapToGallery(bmp: Bitmap, prefix: String): Boolean {
+        return try {
+            val name = prefix + "-" +
+                SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".jpg"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= 29)
+                    put(MediaStore.Images.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_PICTURES + "/عين وقاص الذكية")
+            }
+            val uri = contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+            contentResolver.openOutputStream(uri)?.use {
+                bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
+            } ?: return false
+            true
+        } catch (e: Throwable) { false }
+    }
+
+    private fun saveFramedSnapshot() {
+        val bmp = lastFrame ?: run { toast("لا إطار كاميرا بعد."); return }
+        val drawn = bmp.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(drawn)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = maxOf(4f, bmp.width / 180f)
+            color = accent
+        }
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; textSize = maxOf(30f, bmp.width / 26f)
+            isFakeBoldText = true; setShadowLayer(6f, 0f, 0f, Color.BLACK)
+        }
+        for (tr in tracker.tracks) {
+            val r = RectF(tr.box.l * bmp.width, tr.box.t * bmp.height,
+                tr.box.r * bmp.width, tr.box.b * bmp.height)
+            canvas.drawRect(r, paint)
+            canvas.drawText("${tr.label} ${(tr.confidence * 100).toInt()}%",
+                r.left + 8f, maxOf(tp.textSize, r.top - 10f), tp)
+        }
+        paint.color = Color.rgb(244, 114, 182)
+        for ((i, f) in lastFaces.withIndex()) {
+            val r = RectF(f.l * bmp.width, f.t * bmp.height, f.r * bmp.width, f.b * bmp.height)
+            canvas.drawRect(r, paint)
+            canvas.drawText("وجه ${i + 1}", r.left + 8f, maxOf(tp.textSize, r.top - 10f), tp)
+        }
+        canvas.drawText("عين وقاص الذكية — وقاص عباس جاويش",
+            24f, bmp.height - 28f, tp)
+        if (saveBitmapToGallery(drawn, "smart-vision")) {
+            toast("حُفظت اللقطة المؤطرة في المعرض."); addHistory("حفظ لقطة مؤطرة في المعرض")
+        } else toast("تعذّر حفظ اللقطة في المعرض.")
+    }
+
+    private fun saveFaceSnapshot() {
+        val bmp = lastFrame ?: run { toast("لا إطار كاميرا بعد."); return }
+        val face = lastFaces.maxByOrNull { it.w * it.h }
+            ?: run { toast("لا وجه مكتشفًا الآن؛ فعّل وضع الوجوه ووجّه الكاميرا نحو وجه."); return }
+        val padX = face.w * 0.25f; val padY = face.h * 0.35f
+        val l = ((face.l - padX).coerceIn(0f, 1f) * bmp.width).toInt()
+        val t = ((face.t - padY).coerceIn(0f, 1f) * bmp.height).toInt()
+        val r = ((face.r + padX).coerceIn(0f, 1f) * bmp.width).toInt()
+        val b = ((face.b + padY).coerceIn(0f, 1f) * bmp.height).toInt()
+        if (r - l < 40 || b - t < 40) { toast("الوجه صغير جدًا؛ قرّب الكاميرا."); return }
+        val crop = Bitmap.createBitmap(bmp, l, t, r - l, b - t)
+            .copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(crop)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = maxOf(5f, crop.width / 60f)
+            color = Color.rgb(244, 114, 182)
+        }
+        canvas.drawRect(RectF(paint.strokeWidth, paint.strokeWidth,
+            crop.width - paint.strokeWidth, crop.height - paint.strokeWidth), paint)
+        if (saveBitmapToGallery(crop, "face")) {
+            toast("حُفظت لقطة الوجه المؤطرة في المعرض.")
+            addHistory("حفظ لقطة وجه مؤطرة في المعرض")
+        } else toast("تعذّر حفظ لقطة الوجه.")
+    }
+
+    // ---------- مصدر الصورة والنص ----------
+    private fun buildSourcePage(): View {
+        val scroll = ScrollView(this)
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(28, 20, 28, 28)
+        }
+        page.addView(TextView(this).apply {
+            text = "🔎 مصدر الصورة والنص"; textSize = 22f
+            setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
+        })
+        page.addView(TextView(this).apply {
+            text = "ابحث عن الصور المشابهة وأماكن نشر الصورة، وعن مصادر النص وعدد مرات نشره " +
+                "والحسابات التي نشرته — كل ذلك داخل التطبيق.\n" +
+                "حدّ صدق: النتائج ما نُشر علنًا وفُهرس في محركات البحث فقط؛ " +
+                "المنشورات الخاصة وغير المفهرسة لا تظهر. لا تعرّف على هوية أي شخص من وجهه."
+            setTextColor(gold); textSize = 14f; setPadding(0, 12, 0, 16)
+        })
+        sourceTextInput = EditText(this).apply {
+            hint = "النص المراد البحث عن مصدره…"; minLines = 3
+            gravity = Gravity.TOP or Gravity.START
+            setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); textSize = 16f
+        }
+        page.addView(sourceTextInput)
+        page.addView(btn("🔎 ابحث عن مصدر النص") { startSourceTextSearch() })
+        sourceUrlInput = EditText(this).apply {
+            hint = "أو رابط صورة منشورة https://…"
+            setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); textSize = 14f
+        }
+        page.addView(sourceUrlInput)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(btn("🖼 صورة من المعرض") { sourceImageLauncher.launch("image/*") },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(btn("📸 آخر لقطة كاميرا") {
+            val bmp = lastFrame
+            if (bmp == null) toast("لا لقطة كاميرا بعد؛ افتح الكاميرا أولًا.")
+            else {
+                sourceStatus?.text = "جارٍ البحث العكسي عن لقطة الكاميرا…"
+                Thread {
+                    val bytes = ByteArrayOutputStream().also {
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                    }.toByteArray()
+                    val url = uploadToLens(bytes)
+                    runOnUiThread {
+                        if (url != null) openInternalViewer(url, "صور مشابهة — Google Lens")
+                        else sourceStatus?.text =
+                            "تعذّر الرفع البرمجي للبحث العكسي الآن؛ لم يحدث بحث عكسي."
+                    }
+                }.start()
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        page.addView(row)
+        page.addView(btn("🔎 ابحث عكسيًا عن الصورة") { startSourceImageSearch() })
+        sourceStatus = TextView(this).apply {
+            text = ""; setTextColor(accent); textSize = 14f; setPadding(0, 14, 0, 8)
+        }
+        page.addView(sourceStatus)
+        sourceResultsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(sourceResultsBox)
+        scroll.addView(page)
+        return scroll
+    }
+
+    private fun startSourceTextSearch() {
+        val text = sourceTextInput?.text?.toString()?.trim().orEmpty()
+        if (text.length < 8) { toast("أدخل نصًا أطول قليلًا ليكون البحث دقيقًا."); return }
+        sourceStatus?.text = "جارٍ البحث داخل التطبيق…"
+        sourceResultsBox?.removeAllViews()
+        Thread {
+            val queries = SearchLogic.inAppQueries(text)
+            val found = mutableListOf<SearchLogic.ResultItem>()
+            var ok = 0
+            for (q in queries) {
+                val items = fetchQuery(q)
+                if (items != null) {
+                    ok++
+                    found += items.filter { SearchLogic.isRelevant(it, text, q) }
+                }
+            }
+            val results = SearchLogic.dedupeResults(found)
+                .sortedWith(compareBy({ it.platform == "موقع ويب" }, { it.platform }))
+            runOnUiThread { showSourceResults(text, results, ok) }
+        }.start()
+    }
+
+    private fun showSourceResults(text: String, results: List<SearchLogic.ResultItem>, okSources: Int) {
+        val box = sourceResultsBox ?: return
+        box.removeAllViews()
+        sourceStatus?.text = when {
+            okSources == 0 -> "تعذّر الوصول إلى محركات البحث الآن. تحقق من الاتصال وحاول مجددًا."
+            results.isEmpty() -> "لم تظهر نتائج مفهرسة مطابقة علنًا. جرّب جملة أخرى من النص."
+            else -> "اكتمل البحث داخل التطبيق."
+        }
+        if (results.isEmpty()) return
+        val summary = StringBuilder()
+        summary.append("عدد مرات النشر المكتشفة علنًا والمفهرسة: ${results.size}\n")
+        for ((platform, count) in SearchLogic.countByPlatform(results))
+            summary.append("- $platform: $count\n")
+        summary.append("\nالحسابات التي نشرته (${SearchLogic.accountsOf(results).size}):\n")
+        for (a in SearchLogic.accountsOf(results))
+            summary.append("- ${a.account} (${a.platform}) ×${a.count}\n")
+        box.addView(TextView(this).apply {
+            this.text = summary.toString(); setTextColor(Color.WHITE); textSize = 15f
+            setPadding(0, 8, 0, 12)
+        })
+        for (r in results.take(60)) {
+            val cardLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setBackgroundColor(card)
+                setPadding(18, 14, 18, 14)
+            }
+            cardLayout.addView(TextView(this).apply {
+                this.text = "[${r.platform}] ${r.account}"; setTextColor(accent)
+                textSize = 13f; typeface = Typeface.DEFAULT_BOLD
+            })
+            cardLayout.addView(TextView(this).apply {
+                this.text = r.title; setTextColor(Color.WHITE); textSize = 15f
+            })
+            if (r.snippet.isNotBlank()) cardLayout.addView(TextView(this).apply {
+                this.text = r.snippet.take(220); setTextColor(Color.LTGRAY); textSize = 13f
+            })
+            cardLayout.addView(TextView(this).apply {
+                this.text = r.url; setTextColor(gold); textSize = 12f
+            })
+            cardLayout.setOnClickListener { openInternalViewer(r.url, r.title) }
+            box.addView(cardLayout, LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, 0, 0, 14)
+            })
+        }
+        box.addView(btn("📤 مشاركة تقرير المصدر") {
+            shareText(SearchLogic.buildReport("نص", SearchLogic.distinctivePhrase(text),
+                SearchLogic.sha256Hex(text), results,
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())))
+        })
+        addHistory("بحث مصدر نص: ${results.size} نتيجة مفهرسة")
+    }
+
+    private fun fetchQuery(query: String): List<SearchLogic.ResultItem>? {
+        val all = mutableListOf<SearchLogic.ResultItem>()
+        var reachable = false
+        fetchUrl(SearchLogic.duckHtmlUrl(query))?.let {
+            reachable = true; all += SearchLogic.parseDuckResults(it)
+        }
+        fetchUrl(SearchLogic.bingSearchUrl(query))?.let {
+            reachable = true; all += SearchLogic.parseBingResults(it)
+        }
+        if (all.isEmpty()) fetchUrl(SearchLogic.duckLiteUrl(query))?.let {
+            reachable = true; all += SearchLogic.parseDuckResults(it)
+        }
+        return if (!reachable) null else SearchLogic.dedupeResults(all)
+    }
+
+    private fun fetchUrl(url: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000; readTimeout = 20000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+                setRequestProperty("Accept-Language", "ar-SA,ar;q=0.9,en;q=0.7")
+                setRequestProperty("Accept", "text/html,application/xhtml+xml")
+            }
+            if (conn.responseCode !in 200..299) return null
+            BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+        } catch (e: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun startSourceImageSearch() {
+        val url = sourceUrlInput?.text?.toString()?.trim().orEmpty()
+        if (url.startsWith("http")) {
+            val box = sourceResultsBox ?: return
+            box.removeAllViews()
+            sourceStatus?.text = "اختر محركًا؛ تفتح نتائجه داخل التطبيق."
+            for (link in SearchLogic.imageUrlSearchLinks(url)) {
+                box.addView(btn("🔎 ${link.label}") { openInternalViewer(link.url, link.label) })
+            }
+            addHistory("بحث عكسي عن صورة برابط")
+            return
+        }
+        val uri = sourceImageUri ?: lastGalleryUri
+        if (uri == null) {
+            toast("اختر صورة من المعرض أو ضع رابط صورة منشورة."); return
+        }
+        sourceStatus?.text = "جارٍ رفع الصورة من داخل التطبيق والبحث عنها عكسيًا…"
+        Thread {
+            val bytes = runCatching {
+                contentResolver.openInputStream(uri)?.readBytes()
+            }.getOrNull()
+            val resultUrl = bytes?.let { uploadToLens(it) }
+            runOnUiThread {
+                if (resultUrl != null) {
+                    sourceStatus?.text = "اكتمل البحث العكسي. النتائج داخل التطبيق."
+                    addHistory("بحث عكسي عن صورة من الجهاز")
+                    openInternalViewer(resultUrl, "صور مشابهة — Google Lens")
+                } else {
+                    sourceStatus?.text =
+                        "تعذّر الرفع البرمجي للبحث العكسي الآن؛ لم يحدث بحث عكسي."
+                }
+            }
+        }.start()
+    }
+
+    /** رفع مباشر برمجي إلى Google Lens من داخل التطبيق؛ يعيد رابط النتائج. */
+    private fun uploadToLens(bytes: ByteArray): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val boundary = "----WaqasSmartVision" + System.currentTimeMillis()
+            val endpoint = "https://lens.google.com/v3/upload?stcs=" + System.currentTimeMillis()
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20000; readTimeout = 30000
+                instanceFollowRedirects = false
+                doOutput = true
+                setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+            conn.outputStream.use { out ->
+                out.write(("--$boundary\r\n").toByteArray())
+                out.write(("Content-Disposition: form-data; name=\"encoded_image\"; " +
+                    "filename=\"image.jpg\"\r\n").toByteArray())
+                out.write("Content-Type: image/jpeg\r\n\r\n".toByteArray())
+                out.write(bytes)
+                out.write(("\r\n--$boundary--\r\n").toByteArray())
+            }
+            val code = conn.responseCode
+            val location = conn.getHeaderField("Location")
+            if (code in 300..399 && !location.isNullOrBlank()) {
+                if (location.startsWith("http")) location else "https://lens.google.com$location"
+            } else null
+        } catch (e: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun openInternalViewer(url: String, title: String) {
+        try {
+            val web = WebView(this).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                webViewClient = WebViewClient()
+                loadUrl(url)
+            }
+            android.app.AlertDialog.Builder(this)
+                .setTitle(title.take(60))
+                .setView(web)
+                .setPositiveButton("إغلاق", null)
+                .show()
+        } catch (e: Throwable) {
+            toast("تعذّر فتح العارض الداخلي.")
+        }
     }
 
     // ---------- صفحة الحرارة ----------
@@ -727,7 +1423,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL; setPadding(32, 28, 32, 32)
         }
         page.addView(TextView(this).apply {
-            text = "👁 عين وقاص الذكية\nالإصدار 1.0.2"
+            text = "👁 عين وقاص الذكية\nالإصدار 1.1.0"
             textSize = 24f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         })
@@ -763,5 +1459,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         if (::ble.isInitialized) try { ble.close() } catch (ignored: Throwable) { }
         try { analysisExecutor.shutdown() } catch (ignored: Throwable) { }
+        try { tts?.stop(); tts?.shutdown() } catch (ignored: Throwable) { }
+        try { tess?.end() } catch (ignored: Throwable) { }
     }
 }
