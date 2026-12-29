@@ -175,13 +175,22 @@ object Labels {
 }
 
 /**
- * اختيار اسم محدد للشيء المكتشف من وسوم قصاصة إطاره، بدل فئات
- * كشف الأشياء الخشنة («غرض منزلي»...) أو «شيء». الوسم المحدد
- * الواثق يفوز، والعام يُخفَّض وزنه، وإن لم يوجد واثق أُخذ الأقرب
- * مع علم تقريبي، ولا «شيء» إلا بلا أي وسم.
+ * اختيار اسم الشيء من قصاصة إطاره نفسه وسياقها القريب فقط.
+ * لا تُستعمل وسوم المشهد الكامل أبدًا لتسمية إطار، فهي مصدر
+ * التسميات الوهمية لأشياء ليست في مرمى الكاميرا. لا اسم إلا
+ * بثقة عالية واتفاق القصاصة وسياقها أو هامش واضح عن المنافس،
+ * وإلا «غير مؤكد» ولا يُنطق.
  */
 object NameLogic {
-    data class Named(val name: String, val confidence: Float, val approximate: Boolean)
+    data class Named(
+        val name: String, val confidence: Float,
+        val approximate: Boolean, val certain: Boolean = false,
+    )
+
+    const val UNCERTAIN = "غير مؤكد"
+    const val CROP_MIN = 0.65f
+    const val COARSE_MIN = 0.72f
+    const val MARGIN = 0.12f
 
     private val generic = setOf(
         "home good", "fashion good", "food", "place", "plant", "animal",
@@ -191,44 +200,74 @@ object NameLogic {
         "wall", "floor", "ceiling", "room", "sky", "light", "nature",
         "landscape", "scene", "background", "pattern", "color", "art",
         "design", "graphic", "illustration", "photograph", "image",
+        "cloud", "water", "grass", "wood", "metal", "plastic", "glass",
+    )
+    // وسوم لا تُقبل على إطار ضئيل من الصورة
+    private val largeOnly = setOf(
+        "car", "bus", "truck", "train", "airplane", "boat", "ship",
+        "building", "house", "tree", "mountain", "bridge", "tower",
+        "horse", "cow", "elephant", "giraffe", "person",
+    )
+    // وسوم لا تُقبل مهيمنة على أغلب الصورة
+    private val tinyOnly = setOf(
+        "insect", "bee", "ant", "butterfly", "coin", "key", "ring",
+        "earring", "needle", "screw",
     )
 
     fun isGeneric(english: String): Boolean =
         english.trim().lowercase() in generic
 
-    private fun score(label: Pair<String, Float>): Float {
-        val key = label.first.trim().lowercase()
-        val weight = when {
-            key in generic -> 0.35f
-            Labels.known(key) -> 1.0f
-            else -> 0.85f
-        }
-        return label.second * weight
+    /** اتساق الوسم مع حجم إطاره من الصورة كلها. */
+    fun plausible(english: String, boxAreaFrac: Float): Boolean {
+        val key = english.trim().lowercase()
+        if (key in largeOnly && boxAreaFrac < 0.008f) return false
+        if (key in tinyOnly && boxAreaFrac > 0.40f) return false
+        return true
     }
 
+    private fun specific(
+        labels: List<Pair<String, Float>>, boxAreaFrac: Float,
+    ): List<Pair<String, Float>> = labels
+        .filter { it.second > 0f && !isGeneric(it.first) && plausible(it.first, boxAreaFrac) }
+        .groupBy { it.first.trim().lowercase() }
+        .map { (_, v) -> v.maxByOrNull { it.second }!! }
+        .sortedByDescending { it.second }
+
     /**
-     * @param cropLabels وسوم قصاصة الإطار (إنجليزي، ثقة)
+     * @param cropLabels وسوم قصاصة الإطار الضيقة
      * @param coarse فئة كشف الأشياء الخشنة إن وجدت
-     * @param wholeLabels وسوم الصورة كلها احتياطًا
+     * @param contextLabels وسوم القصاصة بسياق أوسع حول الإطار نفسه
+     * @param boxAreaFrac مساحة الإطار نسبة من الصورة
      */
     fun pick(
         cropLabels: List<Pair<String, Float>>,
         coarse: Pair<String, Float>? = null,
-        wholeLabels: List<Pair<String, Float>> = emptyList(),
+        contextLabels: List<Pair<String, Float>> = emptyList(),
+        boxAreaFrac: Float = 1f,
     ): Named {
-        val crop = cropLabels.filter { it.second > 0f }
-        val bestCrop = crop.maxByOrNull { score(it) }
-        if (bestCrop != null && !isGeneric(bestCrop.first) && bestCrop.second >= 0.5f)
-            return Named(Labels.ar(bestCrop.first), bestCrop.second, false)
-        // فئة خشنة محددة الاسم (شخص/سيارة في بعض النماذج) تسبق وسمًا ضعيفًا
-        if (coarse != null && !isGeneric(coarse.first) && coarse.second >= 0.6f)
-            return Named(Labels.ar(coarse.first), coarse.second, false)
-        val candidates = crop + wholeLabels.filter { it.second > 0f }
-            .map { it.first to it.second * 0.8f } +
-            listOfNotNull(coarse)
-        val best = candidates.maxByOrNull { score(it) }
-            ?: return Named("شيء", 0.5f, true)
-        val approx = isGeneric(best.first) || best.second < 0.5f
-        return Named(Labels.ar(best.first), best.second.coerceIn(0.05f, 0.99f), approx)
+        val crop = specific(cropLabels, boxAreaFrac)
+        val context = specific(contextLabels, boxAreaFrac)
+        val top = crop.firstOrNull()
+        if (top != null && top.second >= CROP_MIN) {
+            val second = crop.getOrNull(1)?.second ?: 0f
+            val contextAgrees = context.firstOrNull()?.let {
+                it.first.trim().lowercase() == top.first.trim().lowercase() &&
+                    it.second >= 0.55f
+            } ?: false
+            val coarseAgrees = coarse != null &&
+                coarse.first.trim().lowercase() == top.first.trim().lowercase()
+            if (top.second - second >= MARGIN || contextAgrees || coarseAgrees) {
+                val conf = if (contextAgrees)
+                    (top.second * 0.7f + context.first().second * 0.3f) else top.second
+                return Named(Labels.ar(top.first), conf.coerceIn(0f, 0.99f), false, true)
+            }
+            return Named(UNCERTAIN, 0f, true, false) // منافس قريب: التباس
+        }
+        // فئة الكشف المحددة (شخص/سيارة) بثقة عالية، بلا قصاصة واثقة تناقضها
+        if (coarse != null && !isGeneric(coarse.first) &&
+            plausible(coarse.first, boxAreaFrac) && coarse.second >= COARSE_MIN &&
+            (top == null || top.second < CROP_MIN)
+        ) return Named(Labels.ar(coarse.first), coarse.second, false, true)
+        return Named(UNCERTAIN, 0f, true, false)
     }
 }

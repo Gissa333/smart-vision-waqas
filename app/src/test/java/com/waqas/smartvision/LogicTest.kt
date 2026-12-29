@@ -170,11 +170,71 @@ class LogicTest {
         assertEquals("كرسي", chair.name)
     }
 
-    @Test fun weakLabelIsApproximateNotThing() {
-        val n = NameLogic.pick(listOf("Window" to 0.38f), "Place" to 0.7f)
-        assertEquals("نافذة", n.name); assertEquals(true, n.approximate)
+    @Test fun weakOrGenericLabelIsUncertainNotInvented() {
+        // وسم ضعيف أو عام لا يخترع اسمًا: غير مؤكد ولا يُنطق
+        val weak = NameLogic.pick(listOf("Window" to 0.38f), "Place" to 0.7f)
+        assertEquals(NameLogic.UNCERTAIN, weak.name); assertFalse(weak.certain)
+        val generic = NameLogic.pick(listOf("Home good" to 0.95f), "Home good" to 0.95f)
+        assertEquals(NameLogic.UNCERTAIN, generic.name); assertFalse(generic.certain)
         val none = NameLogic.pick(emptyList(), null)
-        assertEquals("شيء", none.name); assertEquals(true, none.approximate)
+        assertEquals(NameLogic.UNCERTAIN, none.name); assertFalse(none.certain)
+    }
+
+    @Test fun ambiguousOrImplausibleLabelIsUncertain() {
+        // منافس قريب بلا اتفاق سياق: التباس
+        val amb = NameLogic.pick(listOf("Chair" to 0.70f, "Table" to 0.64f), null)
+        assertEquals(NameLogic.UNCERTAIN, amb.name)
+        // اتفاق السياق يحسم الالتباس
+        val agreed = NameLogic.pick(listOf("Chair" to 0.70f, "Table" to 0.64f),
+            null, listOf("Chair" to 0.80f))
+        assertEquals("كرسي", agreed.name); assertTrue(agreed.certain)
+        // سيارة على إطار ضئيل: وسم منافٍ للحجم يُرفض
+        val tinyCar = NameLogic.pick(listOf("Car" to 0.92f), null, emptyList(), 0.002f)
+        assertEquals(NameLogic.UNCERTAIN, tinyCar.name)
+        val realCar = NameLogic.pick(listOf("Car" to 0.92f), null, emptyList(), 0.20f)
+        assertEquals("سيارة", realCar.name); assertTrue(realCar.certain)
+    }
+
+    @Test fun nameConfirmedOnlyAfterThreeConsecutiveFrames() {
+        val tr = Tracker()
+        val box = BoxF(0.2f, 0.2f, 0.5f, 0.6f)
+        fun det(label: String, certain: Boolean) =
+            Detection(box, label, 0.9f, !certain, certain)
+        var tracks = tr.update(listOf(det("كرسي", true)), 0)
+        assertNull(tracks[0].confirmedLabel); assertFalse(tracks[0].justConfirmed)
+        assertEquals(NameLogic.UNCERTAIN, tracks[0].label)
+        tracks = tr.update(listOf(det("كرسي", true)), 200)
+        assertNull(tracks[0].confirmedLabel)
+        tracks = tr.update(listOf(det("كرسي", true)), 400)
+        assertEquals("كرسي", tracks[0].confirmedLabel)
+        assertTrue(tracks[0].justConfirmed) // لحظة النطق الوحيدة
+        tracks = tr.update(listOf(det(NameLogic.UNCERTAIN, false)), 600)
+        assertEquals("كرسي", tracks[0].confirmedLabel) // الشك لا يمحو الثابت
+        assertFalse(tracks[0].justConfirmed)
+        // اسم عابر مختلف لا يستبدل الثابت قبل ثباته هو
+        tracks = tr.update(listOf(det("طاولة", true)), 800)
+        assertEquals("كرسي", tracks[0].confirmedLabel)
+    }
+
+    @Test fun nmsDropsDuplicatesAndTinyBoxes() {
+        val dets = listOf(
+            Detection(BoxF(0.1f, 0.1f, 0.5f, 0.5f), "كرسي", 0.9f, false, true),
+            Detection(BoxF(0.11f, 0.11f, 0.51f, 0.51f), "طاولة", 0.8f, false, true),
+            Detection(BoxF(0.8f, 0.8f, 0.81f, 0.81f), "سيارة", 0.95f, false, true),
+        )
+        val kept = Nms.filter(dets)
+        assertEquals(1, kept.size); assertEquals("كرسي", kept[0].label)
+    }
+
+    @Test fun cropQualityRejectsSmallBlurryDark() {
+        assertFalse(CropQuality.usable(30, 200, 500.0, 120.0))
+        assertFalse(CropQuality.usable(200, 200, 2.0, 120.0))
+        assertFalse(CropQuality.usable(200, 200, 500.0, 5.0))
+        assertTrue(CropQuality.usable(200, 200, 500.0, 120.0))
+        val flat = IntArray(100) { 128 }
+        assertEquals(0.0, CropQuality.sharpness(flat, 10, 10), 0.001)
+        val checker = IntArray(100) { if ((it % 10 + it / 10) % 2 == 0) 0 else 255 }
+        assertTrue(CropQuality.sharpness(checker, 10, 10) > 1000.0)
     }
 
     @Test fun expandedDictionary() {

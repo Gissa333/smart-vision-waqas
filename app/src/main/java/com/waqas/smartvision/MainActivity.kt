@@ -27,6 +27,7 @@ import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.text.InputType
+import android.util.Size
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -121,15 +122,16 @@ class MainActivity : AppCompatActivity() {
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var analyzing = false
     private var lastLabelMs = 0L
-    @Volatile private var lastWholeLabels: List<Pair<String, Float>> = emptyList()
     private var lastZoneAlertMs = 0L
+    private var colorCandidate = ""
+    private var colorStreak = 0
 
     // تهيئة آمنة: إن تعذّر نموذج ML Kit على الجهاز يفتح التطبيق واجهته
     // برسالة واضحة بدل الانهيار عند بدء التشغيل.
     private val objectDetector by lazy {
         SafeInit.create { ObjectDetection.getClient(
             ObjectDetectorOptions.Builder()
-                .setDetectorMode(ObjectDetectorOptions.STREAM_MODE)
+                .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE) // دقة أعلى من وضع البث
                 .enableMultipleObjects()
                 .enableClassification()
                 .build()
@@ -138,15 +140,15 @@ class MainActivity : AppCompatActivity() {
     private val imageLabeler by lazy {
         SafeInit.create {
             ImageLabeling.getClient(
-                ImageLabelerOptions.Builder().setConfidenceThreshold(0.55f).build()
+                ImageLabelerOptions.Builder().setConfidenceThreshold(0.65f).build()
             )
         }
     }
-    // مصنّف قصاصات الإطارات بعتبة أخفض: منه تأتي أسماء الأشياء المحددة
+    // مصنّف قصاصات الإطارات: عتبة عالية حتى لا تُخترع أسماء وهمية
     private val cropLabeler by lazy {
         SafeInit.create {
             ImageLabeling.getClient(
-                ImageLabelerOptions.Builder().setConfidenceThreshold(0.30f).build()
+                ImageLabelerOptions.Builder().setConfidenceThreshold(0.55f).build()
             )
         }
     }
@@ -448,6 +450,7 @@ class MainActivity : AppCompatActivity() {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
             val analysis = ImageAnalysis.Builder()
+                .setTargetResolution(Size(1920, 1080)) // تحليل أعلى دقة
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
             analysis.setAnalyzer(analysisExecutor) { proxy -> analyzeFrame(proxy) }
@@ -627,7 +630,9 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         camInfo.text = "لون مركز الصورة: $name"
                         labelsText.text = "RGB($rr, $gg, $bb) — وجّه مركز الكاميرا نحو اللون المطلوب."
-                        speak(name)
+                        if (name == colorCandidate) colorStreak++
+                        else { colorCandidate = name; colorStreak = 1 }
+                        if (colorStreak == 3) speak(name)
                     }
                 }
                 return
@@ -646,13 +651,13 @@ class MainActivity : AppCompatActivity() {
             lastLabelMs = now; pending++
             labeler.process(input)
                 .addOnSuccessListener { labels ->
-                    lastWholeLabels = labels.map { it.text to it.confidence }
+                    // وسوم المشهد للعرض فقط، ولا تسمّي أي إطار أبدًا
                     val txt = labels.take(6).joinToString("  •  ") {
                         "${Labels.ar(it.text)} ${(it.confidence * 100).toInt()}%"
                     }
                     runOnUiThread {
-                        labelsText.text = if (txt.isEmpty()) "وسوم التصنيف: لا وسوم واثقة بعد."
-                            else "تصنيف الصورة: $txt"
+                        labelsText.text = if (txt.isEmpty()) "تصنيف المشهد: لا وسوم واثقة بعد."
+                            else "تصنيف المشهد: $txt"
                     }
                 }
                 .addOnCompleteListener { done() }
@@ -671,18 +676,19 @@ class MainActivity : AppCompatActivity() {
                 pending++
                 labelCrops(lastFrame, objects.map { it.boundingBox }, imgW, imgH,
                     frontCamera) { cropLabels ->
-                    val dets = objects.mapIndexed { i, o ->
+                    val dets = Nms.filter(objects.mapIndexed { i, o ->
                         val b = o.boundingBox
                         val coarse = o.labels.maxByOrNull { it.confidence }
                             ?.let { it.text to it.confidence }
-                        val named = NameLogic.pick(cropLabels.getOrElse(i) { emptyList() },
-                            coarse, lastWholeLabels)
+                        val pair = cropLabels.getOrElse(i) { emptyList<Pair<String, Float>>() to emptyList() }
+                        val named = NameLogic.pick(pair.first, coarse, pair.second,
+                            (b.width().toFloat() / imgW) * (b.height().toFloat() / imgH))
                         Detection(
                             BoxF(b.left.toFloat() / imgW, b.top.toFloat() / imgH,
                                 b.right.toFloat() / imgW, b.bottom.toFloat() / imgH),
-                            named.name, named.confidence, named.approximate
+                            named.name, named.confidence, named.approximate, named.certain
                         )
-                    }
+                    })
                     val tracks = tracker.update(dets, now)
                     runOnUiThread { onTracks(tracks, imgW, imgH, now) }
                     done()
@@ -702,42 +708,75 @@ class MainActivity : AppCompatActivity() {
 
 
     /**
-     * تصنيف قصاصة كل إطار مكتشف على حدة، حتى يأخذ الشيء اسمه
-     * المحدد (مكيف، كرسي...) لا فئة الكشف الخشنة أو «شيء».
+     * تصنيف مزدوج لكل إطار: قصاصة ضيقة وسياق أوسع حوله، ولا اسم
+     * إلا باتفاقهما أو هامش واضح (NameLogic). القصاصة الصغيرة أو
+     * المشوشة أو المعتمة تُرفض فلا تُسمّى. يعيد لكل إطار زوج
+     * (وسوم الضيقة، وسوم السياق).
      */
     private fun labelCrops(
         bmp: Bitmap?, boxes: List<Rect>, imgW: Int, imgH: Int, flipX: Boolean,
-        cb: (List<List<Pair<String, Float>>>) -> Unit,
+        cb: (List<Pair<List<Pair<String, Float>>, List<Pair<String, Float>>>>) -> Unit,
     ) {
         val labeler = cropLabeler
         if (bmp == null || labeler == null || boxes.isEmpty()) {
-            cb(boxes.map { emptyList() }); return
+            cb(boxes.map { emptyList<Pair<String, Float>>() to emptyList() }); return
         }
-        val results = MutableList<List<Pair<String, Float>>>(boxes.size) { emptyList() }
+        val results = MutableList(boxes.size) {
+            emptyList<Pair<String, Float>>() to emptyList<Pair<String, Float>>()
+        }
+        fun cropOf(b: Rect, padFrac: Float): Bitmap? {
+            val padX = (b.width() * padFrac).toInt(); val padY = (b.height() * padFrac).toInt()
+            var l = ((b.left - padX).toFloat() / imgW * bmp.width).toInt()
+            var r = ((b.right + padX).toFloat() / imgW * bmp.width).toInt()
+            if (flipX) { val nl = bmp.width - r; r = bmp.width - l; l = nl }
+            val t = ((b.top - padY).toFloat() / imgH * bmp.height).toInt()
+            val bot = ((b.bottom + padY).toFloat() / imgH * bmp.height).toInt()
+            l = l.coerceIn(0, bmp.width - 1); r = r.coerceIn(l + 1, bmp.width)
+            val tt = t.coerceIn(0, bmp.height - 1); val bb = bot.coerceIn(tt + 1, bmp.height)
+            if (r - l < 2 || bb - tt < 2) return null
+            return Bitmap.createBitmap(bmp, l, tt, r - l, bb - tt)
+        }
+        fun qualityOk(crop: Bitmap): Boolean {
+            // عينة رمادية مصغرة لقياس الحدة والإضاءة قبل التصنيف
+            val w = minOf(96, crop.width); val h = minOf(96, crop.height)
+            val small = Bitmap.createScaledBitmap(crop, w, h, true)
+            val gray = IntArray(w * h); var bright = 0.0
+            for (y in 0 until h) for (x in 0 until w) {
+                val px = small.getPixel(x, y)
+                val g = (Color.red(px) * 299 + Color.green(px) * 587 +
+                    Color.blue(px) * 114) / 1000
+                gray[y * w + x] = g; bright += g
+            }
+            return CropQuality.usable(crop.width, crop.height,
+                CropQuality.sharpness(gray, w, h), bright / (w * h))
+        }
+        fun classify(crop: Bitmap, done: (List<Pair<String, Float>>) -> Unit) {
+            var img = crop
+            if (img.width < 320 || img.height < 320) {
+                val scale = maxOf(320f / img.width, 320f / img.height)
+                img = Bitmap.createScaledBitmap(img,
+                    (img.width * scale).toInt().coerceAtLeast(1),
+                    (img.height * scale).toInt().coerceAtLeast(1), true)
+            }
+            labeler.process(InputImage.fromBitmap(img, 0))
+                .addOnSuccessListener { labels ->
+                    done(labels.map { it.text to it.confidence })
+                }
+                .addOnFailureListener { done(emptyList()) }
+        }
         fun step(i: Int) {
             if (i >= boxes.size) { cb(results); return }
             try {
-                val b = boxes[i]
-                val padX = (b.width() * 0.12f).toInt(); val padY = (b.height() * 0.12f).toInt()
-                var l = ((b.left - padX).toFloat() / imgW * bmp.width).toInt()
-                var r = ((b.right + padX).toFloat() / imgW * bmp.width).toInt()
-                if (flipX) { val nl = bmp.width - r; r = bmp.width - l; l = nl }
-                val t = ((b.top - padY).toFloat() / imgH * bmp.height).toInt()
-                val bot = ((b.bottom + padY).toFloat() / imgH * bmp.height).toInt()
-                l = l.coerceIn(0, bmp.width - 1); r = r.coerceIn(l + 1, bmp.width)
-                val tt = t.coerceIn(0, bmp.height - 1); val bb = bot.coerceIn(tt + 1, bmp.height)
-                var crop = Bitmap.createBitmap(bmp, l, tt, r - l, bb - tt)
-                if (crop.width < 224 || crop.height < 224) {
-                    val scale = maxOf(224f / crop.width, 224f / crop.height)
-                    crop = Bitmap.createScaledBitmap(crop,
-                        (crop.width * scale).toInt().coerceAtLeast(1),
-                        (crop.height * scale).toInt().coerceAtLeast(1), true)
-                }
-                labeler.process(InputImage.fromBitmap(crop, 0))
-                    .addOnSuccessListener { labels ->
-                        results[i] = labels.map { it.text to it.confidence }
+                val tight = cropOf(boxes[i], 0.08f)
+                if (tight == null || !qualityOk(tight)) { step(i + 1); return }
+                classify(tight) { tightLabels ->
+                    val context = cropOf(boxes[i], 0.45f)
+                    if (context == null) {
+                        results[i] = tightLabels to emptyList(); step(i + 1)
+                    } else classify(context) { contextLabels ->
+                        results[i] = tightLabels to contextLabels; step(i + 1)
                     }
-                    .addOnCompleteListener { step(i + 1) }
+                }
             } catch (e: Throwable) { step(i + 1) }
         }
         step(0)
@@ -751,8 +790,9 @@ class MainActivity : AppCompatActivity() {
             "متتبَّع الآن: ${tracks.size} • يتحرك: $moving • أحداث حركة: ${tracker.motionEvents}"
         else
             "أشياء مكتشفة: ${tracks.size}" +
-                if (tracks.isNotEmpty()) " — " + CountLogic.describe(tracks.map { it.label })
-                else ""
+                tracks.mapNotNull { it.confirmedLabel }.let {
+                    if (it.isNotEmpty()) " — " + CountLogic.describe(it) else ""
+                }
         // تنبيه منطقة الحركة
         val zone = overlay.zone
         val alert = zone != null && tracks.any { it.moving && zone.containsCenterOf(it.box) }
@@ -770,8 +810,10 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) { }
             toast("⚠ حركة داخل منطقة التنبيه!")
         }
-        if (!motionMode && tracks.isNotEmpty())
-            speak(tracks.maxByOrNull { it.confidence }?.label ?: "")
+        // النطق لحظة ثبات الاسم بالتصويت فقط، لا كل نتيجة عابرة
+        if (!motionMode)
+            tracks.filter { it.justConfirmed }
+                .maxByOrNull { it.confidence }?.confirmedLabel?.let { speak(it) }
         overlay.invalidate()
     }
 
@@ -842,11 +884,13 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawRect(RectF(b), paint)
                     val coarse = o.labels.maxByOrNull { it.confidence }
                         ?.let { it.text to it.confidence }
-                    val named = NameLogic.pick(cropLabels.getOrElse(i) { emptyList() }, coarse)
-                    val pct = (named.confidence * 100).toInt()
-                    val shown = named.name + if (named.approximate) " (تقريبي)" else ""
-                    names.add("$shown $pct%")
-                    canvas.drawText("$shown $pct%", b.left + 6f, maxOf(tp.textSize, b.top - 8f), tp)
+                    val pair = cropLabels.getOrElse(i) { emptyList<Pair<String, Float>>() to emptyList() }
+                    val named = NameLogic.pick(pair.first, coarse, pair.second,
+                        (b.width().toFloat() / bmp.width) * (b.height().toFloat() / bmp.height))
+                    val shown = if (named.certain)
+                        "${named.name} ${(named.confidence * 100).toInt()}%" else named.name
+                    names.add(shown)
+                    canvas.drawText(shown, b.left + 6f, maxOf(tp.textSize, b.top - 8f), tp)
                 }
                 // قراءة نص وباركود ووجوه ولون من الصورة نفسها
                 Thread {
@@ -911,7 +955,7 @@ class MainActivity : AppCompatActivity() {
             text = "الأشياء المكتشفة (${names.size}) — " +
                 CountLogic.describe(names.map { it.substringBeforeLast(" ") }) + "\n" +
                 names.joinToString("، ").ifEmpty { "لم يُكتشف شيء واضح" } +
-                "\nتصنيف الصورة: " + tags.ifEmpty { "لا وسوم واثقة" }
+                "\nتصنيف المشهد: " + tags.ifEmpty { "لا وسوم واثقة" }
             setTextColor(Color.WHITE); textSize = 16f; setPadding(8, 16, 8, 16)
         })
         val dialog = android.app.AlertDialog.Builder(this).setView(layout)
@@ -1037,7 +1081,9 @@ class MainActivity : AppCompatActivity() {
             val r = RectF(tr.box.l * bmp.width, tr.box.t * bmp.height,
                 tr.box.r * bmp.width, tr.box.b * bmp.height)
             canvas.drawRect(r, paint)
-            canvas.drawText("${tr.label}${if (tr.approximate) " (تقريبي)" else ""} ${(tr.confidence * 100).toInt()}%",
+            canvas.drawText(
+                if (tr.confirmedLabel != null)
+                    "${tr.label} ${(tr.confidence * 100).toInt()}%" else tr.label,
                 r.left + 8f, maxOf(tp.textSize, r.top - 10f), tp)
         }
         paint.color = Color.rgb(244, 114, 182)

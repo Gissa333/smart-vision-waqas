@@ -23,10 +23,20 @@ data class BoxF(val l: Float, val t: Float, val r: Float, val b: Float) {
     fun containsCenterOf(o: BoxF) = o.cx in l..r && o.cy in t..b
 }
 
-data class Detection(val box: BoxF, val label: String, val confidence: Float, val approximate: Boolean = false)
+data class Detection(
+    val box: BoxF, val label: String, val confidence: Float,
+    val approximate: Boolean = false, val certain: Boolean = false,
+)
 
 class Track(val id: Int, var box: BoxF, var label: String, var confidence: Float, nowMs: Long) {
-    var approximate: Boolean = false
+    var approximate: Boolean = true
+    /** الاسم المؤكد بالتصويت عبر إطارات متتالية؛ null حتى يثبت. */
+    var confirmedLabel: String? = null
+    /** صار الاسم مؤكدًا أو تغيّر في هذا الإطار بالذات (لحظة النطق). */
+    var justConfirmed: Boolean = false
+    var candidateLabel: String? = null
+    var candidateStreak: Int = 0
+    val votes = mutableMapOf<String, Float>()
     val trail = ArrayDeque<Pair<Float, Float>>()
     var lastSeenMs: Long = nowMs
     var speedPerSec: Float = 0f   // نسبة من عرض الصورة في الثانية
@@ -48,8 +58,37 @@ class Tracker(
     var motionEvents: Int = 0
         private set
     private val wasMoving = mutableSetOf<Int>()
+    companion object { const val CONFIRM_STREAK = 3 }
+
+    /**
+     * تصويت الاسم عبر الإطارات: لا يثبت اسم ولا يُنطق إلا بعد
+     * ظهوره واثقًا في 3 إطارات متتالية على المسار نفسه، ونتيجة
+     * غير مؤكدة تُضعف الترشيح بدل أن تستبدل الاسم الثابت.
+     */
+    private fun vote(tr: Track, d: Detection) {
+        tr.justConfirmed = false
+        if (d.certain && d.label != NameLogic.UNCERTAIN) {
+            tr.votes[d.label] = (tr.votes[d.label] ?: 0f) + d.confidence
+            if (tr.candidateLabel == d.label) tr.candidateStreak++
+            else { tr.candidateLabel = d.label; tr.candidateStreak = 1 }
+            if (tr.candidateStreak >= CONFIRM_STREAK &&
+                tr.confirmedLabel != d.label
+            ) {
+                tr.confirmedLabel = d.label
+                tr.justConfirmed = true
+            }
+            if (tr.confirmedLabel == d.label) tr.confidence = d.confidence
+        } else {
+            if (tr.candidateStreak > 0) tr.candidateStreak--
+            if (tr.candidateStreak == 0) tr.candidateLabel = null
+        }
+        tr.label = tr.confirmedLabel ?: NameLogic.UNCERTAIN
+        tr.approximate = tr.confirmedLabel == null
+        if (tr.confirmedLabel == null) tr.confidence = 0f
+    }
 
     fun update(dets: List<Detection>, nowMs: Long): List<Track> {
+        tracks.forEach { it.justConfirmed = false }
         val used = mutableSetOf<Track>()
         // الأقوى ثقة أولًا
         for (d in dets.sortedByDescending { it.confidence }) {
@@ -67,7 +106,8 @@ class Tracker(
                 val step = hypot(d.box.cx - tr.box.cx, d.box.cy - tr.box.cy)
                 tr.speedPerSec = tr.speedPerSec * 0.6f + (step / dt) * 0.4f
                 tr.totalPath += step
-                tr.box = d.box; tr.label = d.label; tr.confidence = d.confidence; tr.approximate = d.approximate
+                tr.box = d.box
+                vote(tr, d)
                 tr.lastSeenMs = nowMs
                 tr.trail.addLast(d.box.cx to d.box.cy)
                 while (tr.trail.size > 40) tr.trail.removeFirst()
@@ -76,7 +116,8 @@ class Tracker(
                 if (!tr.moving) wasMoving.remove(tr.id)
                 used.add(tr)
             } else {
-                val tr = Track(nextId++, d.box, d.label, d.confidence, nowMs).also { it.approximate = d.approximate }
+                val tr = Track(nextId++, d.box, NameLogic.UNCERTAIN, 0f, nowMs)
+                vote(tr, d)
                 tracks.add(tr); used.add(tr)
             }
         }
@@ -85,6 +126,43 @@ class Tracker(
     }
 
     fun reset() { tracks.clear(); motionEvents = 0; wasMoving.clear() }
+}
+
+/** كبح الإطارات المكررة والضئيلة قبل التسمية والتتبع. */
+object Nms {
+    fun filter(dets: List<Detection>): List<Detection> {
+        val kept = mutableListOf<Detection>()
+        for (d in dets.sortedByDescending { it.confidence }) {
+            if (d.box.w < 0.025f || d.box.h < 0.025f) continue
+            if (d.box.w * d.box.h < 0.0015f) continue
+            if (kept.any { it.box.iou(d.box) > 0.55f }) continue
+            kept.add(d)
+        }
+        return kept
+    }
+}
+
+/** جودة قصاصة الإطار قبل تصنيفها: حجم وحدة وإضاءة. */
+object CropQuality {
+    const val MIN_PX = 56
+    const val MIN_SHARPNESS = 12.0
+    fun usable(pxW: Int, pxH: Int, sharpness: Double, brightness: Double): Boolean =
+        pxW >= MIN_PX && pxH >= MIN_PX &&
+            sharpness >= MIN_SHARPNESS && brightness in 18.0..245.0
+
+    /** تباين لابلاسيان على رماديات القصاصة: المنخفض يعني مشوشة. */
+    fun sharpness(gray: IntArray, w: Int, h: Int): Double {
+        if (w < 3 || h < 3 || gray.size < w * h) return 0.0
+        var sum = 0.0; var sumSq = 0.0; var n = 0
+        for (y in 1 until h - 1) for (x in 1 until w - 1) {
+            val i = y * w + x
+            val lap = 4.0 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - w] - gray[i + w]
+            sum += lap; sumSq += lap * lap; n++
+        }
+        if (n == 0) return 0.0
+        val mean = sum / n
+        return sumSq / n - mean * mean
+    }
 }
 
 /** تصنيف درجة حرارة الجسم — إرشادي فقط وليس تشخيصًا طبيًا. */
